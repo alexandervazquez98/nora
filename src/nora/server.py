@@ -639,6 +639,10 @@ def register_device(host: str, community: str, validate: bool = True) -> dict[st
     `DeviceRecord` with `community` masked to `"**********"`. Typed error
     on any failure path; inserts NOTHING.
 
+    `community` MUST come from the operator. Never invent or guess it: if
+    you do not have it, ask the operator. Vendor defaults (`public`,
+    `private`) are rejected with `DefaultCommunityRejected`.
+
     Issue #42 / change `2026-09-15-register-device-mcp`. The validation
     contract (RFC 1213 sysDescr GET) is referenced from §4 Step 4 of
     `src/nora/prompts/netops_orchestrator.md` so the orchestrator knows
@@ -654,6 +658,7 @@ def register_device(host: str, community: str, validate: bool = True) -> dict[st
         community=community,
         validate=validate,
         sanitizer=_sanitizer,
+        allow_default_community=get_runtime_state().nora_allow_default_communities,
     )
     return record.model_dump(mode="json")
 
@@ -1095,6 +1100,7 @@ _EXPOSED_PROMPTS: tuple[str, ...] = (
     "icmp_run_sector_stability_probe",  # Issue #61 / PR1 — ICMP stability probe.
     "icmp_get_sector_stability_progress",  # Issue #61 / PR1 — ICMP progress poll.
     "icmp_cancel_sector_stability_probe",  # Issue #61 / PR1 — ICMP cancel.
+    "register_device",
 )
 
 
@@ -1185,6 +1191,12 @@ def _save_intervention_record_spec() -> str:
 def _search_intervention_history_spec() -> str:
     """Tool spec for search_intervention_history (Tier 1)."""
     return get_prompt_registry().render("search_intervention_history")
+
+
+@mcp.prompt(name="register_device")
+def _register_device_spec() -> str:
+    """Tool spec for register_device (Tier 0)."""
+    return get_prompt_registry().render("register_device")
 
 
 @mcp.prompt(name="snmp_get_ap_summary")

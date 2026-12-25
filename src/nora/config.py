@@ -98,6 +98,10 @@ class Settings(BaseSettings):
     # rollout plan recommends keeping it on so BAJ01-style multi-
     # community sectors surface a typed report instead of aborting.
     nora_preflight_community_validation: bool = True
+    # `register_device` rejects vendor-default communities (`public`,
+    # `private`): models guess them when the operator gave none. Set
+    # `NORA_ALLOW_DEFAULT_COMMUNITIES=true` only if radios really use them.
+    nora_allow_default_communities: bool = False
     # HITL token TTL (commit 3). Default 900s (15 min); the operator
     # kill-switch sets ``NORA_HITL_TOKEN_TTL_SECONDS=0`` (read via
     # :func:`nora.config.hitl_kill_switch_active`) to disable HITL

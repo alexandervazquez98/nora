@@ -251,6 +251,20 @@ class InvalidCommunity(DriverError):
         self.community = community
 
 
+class DefaultCommunityRejected(DriverError):
+    """Raised when `register_device` receives a vendor-default community.
+
+    Fires before any wire frame. The message does not repeat the value.
+    """
+
+    def __init__(self, host: str) -> None:
+        super().__init__(
+            f"{host}: vendor-default SNMP communities are not accepted. Ask the operator for "
+            "this radio's community; do not guess another one. Nothing was registered"
+        )
+        self.host = host
+
+
 class InvalidHostError(DriverError):
     """Raised when the supplied host string fails the IPv4-literal contract.
 
@@ -390,6 +404,7 @@ __all__ = [
     "Tier1ClearanceRequired",
     "DeviceUnreachable",
     "InvalidCommunity",
+    "DefaultCommunityRejected",
     "InvalidHostError",
     # WU-A (feat/multi-community-band-reboot) — typed error for the
     # pre-flight community validation in `snmp_migrate_radio_frequency`.
