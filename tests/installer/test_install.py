@@ -27,8 +27,11 @@ flags and `set -euo pipefail` keeps dry-run honest.
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -356,27 +359,76 @@ def test_install_phase_catalog_invokes_sign_catalog(
     )
 
 
-def test_install_phase_catalog_passes_vendor_model_firmware(
-    install_script_source: str,
-) -> None:
-    """phase_catalog MUST pass ``--vendor``/``--model``/``--firmware`` to sign_catalog.py.
+def _run_phase_catalog(install_script: Path, prefix: Path, key: str) -> subprocess.CompletedProcess:
+    """Run only ``phase_catalog``, with the real signer, on a copy in ``prefix``."""
+    repo = install_script.parents[1]
+    shutil.copytree(repo / "data" / "oid-catalogs", prefix / "data" / "oid-catalogs")
+    (prefix / "scripts").mkdir()
+    shutil.copy(repo / "scripts" / "sign_catalog.py", prefix / "scripts")
+    python = prefix / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    (prefix / "nora.env").write_text(f"NORA_OID_CATALOG_SIGNING_KEY={key}\n")
+    return _phase_catalog(install_script, prefix)
 
-    Without these flags, ``sign_catalog.py`` defaults to
-    ``cambium/pmp450i/15.2.1`` so every iteration of the find loop
-    re-signs the SAME catalog file and every other firmware (e.g.
-    ``15.3.0.json``) is left unsigned. ``OidCatalogRegistry.verify_all()``
-    then crashes on boot with an HMAC mismatch on the unsigned file
-    (closes #32).
-    """
-    # All three flags MUST appear as literal CLI args. The substring
-    # match is precise enough to catch a missing flag without false
-    # positives against any other use of these words in the script.
-    for flag in ("--vendor", "--model", "--firmware"):
-        assert flag in install_script_source, (
-            f"install.sh must pass {flag!r} to sign_catalog.py in phase_catalog; "
-            "without it sign_catalog.py defaults to cambium/pmp450i/15.2.1 and "
-            "every other catalog in the loop is re-signed with the wrong triple."
-        )
+
+def _phase_catalog(install_script: Path, prefix: Path) -> subprocess.CompletedProcess:
+    # Without the final `main "$@"`, the functions can be called one by one.
+    functions = prefix / "install-functions.sh"
+    functions.write_text(install_script.read_text().rstrip().removesuffix('main "$@"'))
+    # `|| exit` mirrors how main() calls every phase.
+    script = (
+        f"source '{functions}'; PREFIX='{prefix}' CONFIG_DIR='{prefix}'; phase_catalog || exit 1"
+    )
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+
+
+def _signatures(prefix: Path) -> dict[str, str]:
+    root = prefix / "data" / "oid-catalogs"
+    return {
+        str(path.relative_to(root)): json.loads(path.read_text())["hmac_sha256"]
+        for path in root.rglob("*.json")
+        if "sources" not in path.relative_to(root).parts
+    }
+
+
+def test_install_phase_catalog_signs_every_catalog(install_script: Path, tmp_path: Path) -> None:
+    """Every catalog gets the operator's key (#32) and sources are left alone."""
+    shipped = _signatures(install_script.parents[1])
+    completed = _run_phase_catalog(install_script, tmp_path, "operator-key")
+    assert completed.returncode == 0, completed.stderr
+    assert "[FAIL]" not in completed.stderr
+    assert "operator-key" not in completed.stdout + completed.stderr
+    signed = _signatures(tmp_path)
+    assert signed.keys() == shipped.keys()
+    assert not [name for name in shipped if signed[name] == shipped[name]]
+
+
+def test_install_phase_catalog_names_catalogs_it_cannot_sign(
+    install_script: Path, tmp_path: Path
+) -> None:
+    completed = _run_phase_catalog(install_script, tmp_path, "operator-key")
+    assert "[WARN]" not in completed.stderr
+    custom = tmp_path / "data" / "oid-catalogs" / "acme" / "x" / "9.json"
+    custom.parent.mkdir(parents=True)
+    custom.write_text("{}")
+    completed = _phase_catalog(install_script, tmp_path)
+    assert completed.returncode == 0
+    assert [line for line in completed.stderr.splitlines() if "acme/x/9.json" in line]
+    assert custom.read_text() == "{}"
+
+
+def test_install_phase_catalog_fails_when_one_catalog_cannot_be_signed(
+    install_script: Path, tmp_path: Path
+) -> None:
+    assert _run_phase_catalog(install_script, tmp_path, "operator-key").returncode == 0
+    sources = sorted((tmp_path / "data" / "oid-catalogs" / "sources").rglob("*.source.json"))
+    for source in sources:
+        original = source.read_text()
+        source.write_text("not json")
+        assert _phase_catalog(install_script, tmp_path).returncode != 0, source.name
+        source.write_text(original)
 
 
 def test_install_does_not_echo_signing_key(install_script_source: str) -> None:
