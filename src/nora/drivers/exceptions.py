@@ -348,6 +348,24 @@ class CommunityValidationFailed(DriverError):
         self.report = report
 
 
+class TargetFrequencyOutOfBand(DriverError):
+    """Raised when a migration target is outside the band the radio supports.
+
+    ``snmp_migrate_radio_frequency`` checks the target against the radio's
+    own band and carrier BEFORE the HITL gate, so no approval can push a
+    radio to a frequency its hardware cannot use. No SET frame is emitted.
+    """
+
+    def __init__(self, *, device_id: str, target_frequency_mhz: float, allowed: str) -> None:
+        super().__init__(
+            f"{device_id}: target {target_frequency_mhz} MHz is not supported by this radio "
+            f"(allowed: {allowed}); nothing was changed"
+        )
+        self.device_id = device_id
+        self.target_frequency_mhz = target_frequency_mhz
+        self.allowed = allowed
+
+
 __all__ = [
     "DriverError",
     "RefusesWriteError",
@@ -376,6 +394,7 @@ __all__ = [
     # WU-A (feat/multi-community-band-reboot) — typed error for the
     # pre-flight community validation in `snmp_migrate_radio_frequency`.
     "CommunityValidationFailed",
+    "TargetFrequencyOutOfBand",
     # Issue #70 — typed errors for the post-sweep HTTP fetch + XML
     # parse ladder. Re-exported from `snmp_pmp450i.spectrum_http`
     # so the MCP tool boundary can `except` them without re-importing

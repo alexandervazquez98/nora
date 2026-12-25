@@ -2351,3 +2351,116 @@ __all__ = [
     "test_preflight_sm_host_does_not_override_when_inventory_matches",
     "test_preflight_tier3_substring_fallback_behavior_unchanged",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Target band guard — the server rejects targets the radio cannot operate on.
+# ---------------------------------------------------------------------------
+
+_BAND_COLUMN_OID = "1.3.6.1.4.1.161.19.3.3.16.1.1.2"
+_CARRIER_OID = "1.3.6.1.4.1.161.19.3.1.4.1.38.0"
+
+
+def _radio(carrier_khz: int | None, band_enum: int | None) -> _FakeSnmpClient:
+    """Fake radio; ``None`` means the agent does not return that value."""
+    return _FakeSnmpClient(
+        values={} if carrier_khz is None else {_CARRIER_OID: carrier_khz},
+        walk_results=(
+            {} if band_enum is None else {_BAND_COLUMN_OID: [(f"{_BAND_COLUMN_OID}.1", band_enum)]}
+        ),
+    )
+
+
+def _migrate_radio(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    radio: _FakeSnmpClient,
+    target_mhz: float,
+    token: str | None = None,
+) -> dict[str, Any]:
+    """Run ``fetch_migrate`` against ``radio``."""
+    from nora.drivers.snmp_pmp450i import migrate as migrate_mod
+
+    registry = _build_catalog(firmware="15.2.1")
+    registry._catalogs[("cambium", "pmp450i", "15.2.1")].oids["radioFrequencyBand"] = (
+        _BAND_COLUMN_OID
+    )
+    settings = _settings_with_rollback_timeout(60)
+    driver = _build_driver(
+        inventory=_build_inventory(tmp_path), registry=registry, canned=radio, settings=settings
+    )
+    monkeypatch.setattr(
+        migrate_mod,
+        "fetch_sm_table",
+        lambda **kw: _fake_sm_summary(online_luids=(), degraded_luids=()),
+    )
+    monkeypatch.setattr(migrate_mod, "_start_rollback_watchdog", lambda **kw: None)
+    monkeypatch.setattr(migrate_mod, "_cancel_rollback_watchdog", lambda *a, **kw: None)
+    monkeypatch.setattr(migrate_mod, "_wait_for_management_reachability", lambda **kw: True)
+    monkeypatch.setattr(migrate_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
+    result: dict[str, Any] = migrate_mod.fetch_migrate(
+        driver=driver,
+        device_id="ap-7400-01",
+        approval_token=_mint_valid_token() if token is None else token,
+        target_frequency_mhz=target_mhz,
+        settings=settings,
+    )
+    return result
+
+
+@pytest.mark.parametrize(
+    ("target_mhz", "carrier_khz", "band_enum"),
+    [
+        (3950.0, 3_650_000, 3),  # reported case: 3 GHz radio sent to 4 GHz
+        (3950.0, 3_650_000, None),  # band unreadable: carrier identifies the radio
+        (3950.0, None, 3),  # carrier unreadable: band identifies the radio
+        (3299.0, 3_650_000, 3),
+        (4940.0, 3_650_000, 3),
+        (3650.0, 4_920_000, 5),  # 4.9 GHz radio sent to 3 GHz
+        (3650.0, 5_800_000, None),
+    ],
+)
+@pytest.mark.parametrize("token", [None, "bogus"], ids=["valid-token", "bad-token"])
+def test_migrate_rejects_target_outside_radio_band(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target_mhz: float,
+    carrier_khz: int | None,
+    band_enum: int | None,
+    token: str | None,
+) -> None:
+    """An out-of-band target fails before the token check, with no SET frame."""
+    from nora.drivers.exceptions import TargetFrequencyOutOfBand
+
+    radio = _radio(carrier_khz, band_enum)
+    with pytest.raises(TargetFrequencyOutOfBand) as exc_info:
+        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=target_mhz, token=token)
+    assert "ap-7400-01" in str(exc_info.value)
+    assert str(target_mhz) in str(exc_info.value)
+    assert radio._set_calls == []
+
+
+@pytest.mark.parametrize(
+    ("target_mhz", "carrier_khz", "band_enum"),
+    [
+        (3700.0, 3_650_000, 3),
+        (3300.0, 3_650_000, 3),
+        (3900.0, 3_650_000, 3),
+        (4940.0, 4_920_000, 5),  # the valid request the prompt rule used to block
+        (5800.0, 4_920_000, 5),  # 4.9 <-> 5 GHz crossing stays supported
+        (4940.0, 5_800_000, 10),
+        (3950.0, None, None),  # radio not identified: previous behaviour
+    ],
+)
+def test_migrate_accepts_target_inside_radio_band(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target_mhz: float,
+    carrier_khz: int | None,
+    band_enum: int | None,
+) -> None:
+    radio = _radio(carrier_khz, band_enum)
+    result = _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=target_mhz)
+    assert result["rolled_back"] is False
+    assert radio._set_calls == [f"{_CARRIER_OID}={int(target_mhz * 1000)}"]

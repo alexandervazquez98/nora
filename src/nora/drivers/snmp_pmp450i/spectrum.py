@@ -450,7 +450,7 @@ def _read_band_range_after_sweep(
 
         * The catalog does not carry a ``radioFrequencyBand`` OID
           (legacy catalog, pre-v2).
-        * The GET raises (race, timeout, agent error).
+        * The read raises (race, timeout, agent error).
         * The integer value is not one of the 3 GHz bands.
         * The mapped band name does not have a regulatory range
           (shouldn't happen with current data).
@@ -464,6 +464,7 @@ def _read_band_range_after_sweep(
     from nora.drivers.snmp_pmp450i.band_plan import (  # local import — avoid circular
         _band_name_from_enum,
         _range_for_band,
+        read_radio_band_enum,
     )
 
     band_oid = catalog.oids.get("radioFrequencyBand")
@@ -474,12 +475,18 @@ def _read_band_range_after_sweep(
         )
         return None
     try:
-        raw = client.get_oid(band_oid)
+        raw = read_radio_band_enum(client, band_oid)
     except Exception as exc:  # noqa: BLE001 — defensive: any agent / wire failure
         logger.warning(
-            "post-sweep: radioFrequencyBand GET failed; "
+            "post-sweep: radioFrequencyBand read failed; "
             "rank_clean_frequencies will use no band filter. error=%r",
             exc,
+        )
+        return None
+    if raw is None:
+        logger.warning(
+            "post-sweep: radio returned no radioFrequencyBand value; "
+            "rank_clean_frequencies will use no band filter."
         )
         return None
     band_name = _band_name_from_enum(raw)

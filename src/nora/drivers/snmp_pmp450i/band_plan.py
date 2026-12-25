@@ -47,6 +47,11 @@ band risks recommending out-of-band frequencies as "cleanest."
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from nora.drivers.snmp_pmp450i.client import SnmpClient
+
 # MHz low / high boundaries (inclusive). The order matters: the
 # detector picks the FIRST matching band in this list.
 _CAMBIUM_BAND_RANGES_MHZ: tuple[tuple[str, float, float], ...] = (
@@ -155,6 +160,48 @@ def _band_name_from_enum(enum_value: int | str) -> str | None:
     return _BAND_NAME_BY_ENUM_VALUE.get(coerced)
 
 
+def read_radio_band_enum(client: "SnmpClient", band_oid: str) -> str | int | None:
+    """Read ``radioFrequencyBand``, or ``None`` when the agent has no value.
+
+    The catalog holds the table column (``whispBoxRFConfigRadioEntry 2``),
+    and the value lives at ``<column>.<radioConfigIndex>``. A GET on the
+    column has no instance to return, so this walks it and takes the first
+    row. Wire errors propagate to the caller.
+    """
+    for oid, value in client.walk(band_oid):
+        if oid.lstrip(".").startswith(f"{band_oid}."):
+            return value
+    return None
+
+
+def allowed_target_range(
+    *, band_enum: int | str | None, carrier_mhz: float | None, target_mhz: float
+) -> str | None:
+    """Describe the allowed range when the radio cannot tune ``target_mhz``.
+
+    3 GHz radios and the other PMP 450i radios are different hardware, so
+    a migration can never move between them. A radio counts as 3 GHz when
+    its configured band says so or its carrier is in the 3 GHz range.
+    Moves between 4.9 and 5 GHz stay allowed.
+
+    Returns:
+        A readable description of the allowed frequencies when the target
+        is rejected. ``None`` when the target is acceptable, or when
+        neither the band nor the carrier identifies the radio.
+    """
+    band_3ghz = _range_for_band("3500")
+    assert band_3ghz is not None
+    low, high = band_3ghz
+    target_is_3ghz = low <= target_mhz <= high
+    carrier_is_3ghz = carrier_mhz is not None and low <= carrier_mhz <= high
+    band_is_3ghz = band_enum is not None and _band_name_from_enum(band_enum) == "3500"
+    if band_is_3ghz or carrier_is_3ghz:
+        return None if target_is_3ghz else f"{low}-{high} MHz"
+    if carrier_mhz is not None and target_is_3ghz:
+        return f"outside {low}-{high} MHz"
+    return None
+
+
 def _is_band_crossing(current_mhz: float, target_mhz: float) -> bool:
     """True when the two carriers fall into DIFFERENT Cambium bands.
 
@@ -187,6 +234,8 @@ def _is_band_crossing(current_mhz: float, target_mhz: float) -> bool:
 
 
 __all__ = [
+    "allowed_target_range",
+    "read_radio_band_enum",
     "_band_for_frequency",
     "_is_band_crossing",
     "_CAMBIUM_BAND_RANGES_MHZ",

@@ -36,8 +36,16 @@ Make-before-break order (ONLINE_ACTIVE → ACTIVE_DEGRADED → AP carrier) with 
 |------|------|----------|-------------|
 | `device_id` | `string` | yes | Inventory device id (the AP). |
 | `approval_token` | `string` | yes | JSON-encoded `HitlApprovalToken` minted by `nora hitl mint`. |
-| `target_frequency_mhz` | `float` | yes | Requested carrier frequency in MHz. |
+| `target_frequency_mhz` | `float` | yes | Requested carrier frequency in MHz. Must be in the band the radio supports (see "Target band check"). |
 | `sm_communities` | `dict[str, str] \| null` | no | Per-SM community overrides for heterogeneous sectors (issue #62 WU-4). Keys may be SM **IP addresses** OR **LUIDs**; resolution order is **IP first, then LUID, then inventory** (operator decision 2026-09-19 — the MCP tool emits IP-targeted SETs, so IP is the natural key). `None` or `{}` falls back to the legacy behaviour (inventory communities only). Each override replaces the SM's inventory community for the wire path only — inventory state is NOT mutated. |
+
+## Target band check
+
+Before the community pre-flight and the HITL gate, the server reads the radio's configured band (`radioFrequencyBand`) and current carrier:
+
+- A 3 GHz radio only accepts targets from 3300 to 3900 MHz.
+- Any other radio rejects targets in that range. Moves between 4.9 and 5 GHz are allowed.
+- If the radio reports neither value, the check is skipped and a warning is logged.
 
 ## Outputs
 
@@ -50,6 +58,7 @@ Typed dict matching `MigrationResult`: `rolled_back`, `reason`, `pre_existing_of
 ## Failure modes
 
 - `AutonomousMutationRejected` — missing / invalid / expired / kill-switched token, or signature mismatch. **Zero wire frames.**
+- `TargetFrequencyOutOfBand` — the radio cannot use the target frequency. Report the allowed range to the operator; do not retry with a new token. **Zero SET frames.**
 - `DeviceNotFoundError` — unknown `device_id`.
 - `CatalogNotFoundError` — missing catalog.
 - `NetworkUnreachableError` / `SnmpTimeoutError` — wire failure.
