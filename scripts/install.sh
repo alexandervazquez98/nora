@@ -426,6 +426,14 @@ phase_catalog() {
         return 0
     fi
 
+    local root="${PREFIX}/data/oid-catalogs" catalog name
+    while IFS= read -r catalog; do
+        name="${catalog#"${root}/"}"
+        if [ ! -f "${root}/sources/${name%.json}.source.json" ]; then
+            warn "${name} has no file in sources/; keeping its current signature"
+        fi
+    done < <(find "${root}" -path "${root}/sources" -prune -o -name '*.json' -type f -print)
+
     # `--all` signs one catalog per file under sources/, whatever its
     # vendor, model or firmware (#32), and stops at the first failure.
     run "sign every OID catalog" \

@@ -405,6 +405,20 @@ def test_install_phase_catalog_signs_every_catalog(install_script: Path, tmp_pat
     assert not [name for name in shipped if signed[name] == shipped[name]]
 
 
+def test_install_phase_catalog_names_catalogs_it_cannot_sign(
+    install_script: Path, tmp_path: Path
+) -> None:
+    completed = _run_phase_catalog(install_script, tmp_path, "operator-key")
+    assert "[WARN]" not in completed.stderr
+    custom = tmp_path / "data" / "oid-catalogs" / "acme" / "x" / "9.json"
+    custom.parent.mkdir(parents=True)
+    custom.write_text("{}")
+    completed = _phase_catalog(install_script, tmp_path)
+    assert completed.returncode == 0
+    assert [line for line in completed.stderr.splitlines() if "acme/x/9.json" in line]
+    assert custom.read_text() == "{}"
+
+
 def test_install_phase_catalog_fails_when_one_catalog_cannot_be_signed(
     install_script: Path, tmp_path: Path
 ) -> None:
