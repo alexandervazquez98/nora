@@ -728,7 +728,8 @@ def _written_by_checkout(runner: Runner, prefix: Path, name: str, other: str) ->
     else:
         return True
     if content == head:
-        return index != head
+        # Same content everywhere: the release only changes the file mode.
+        return index != head or new == head
     return new is not None and new.startswith(content)
 
 

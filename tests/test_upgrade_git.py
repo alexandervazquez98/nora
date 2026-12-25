@@ -629,3 +629,15 @@ def test_two_upgrades_cannot_run_at_once(host: _Host, capsys: pytest.CaptureFixt
     assert main_mod.main(["upgrade", *dirs]) == 1
     assert "another upgrade is running" in capsys.readouterr().err
     assert host.read("code.txt") == "v1"
+
+
+def test_half_applied_permission_change_does_not_block_the_retry(host: _Host) -> None:
+    host.publish({"tool.sh": "run"})
+    host.upgrade()
+    (host.origin / "tool.sh").chmod(0o755)
+    host.publish({"code.txt": "v2"})
+    _crash_at(host, lambda args: _is_target_checkout(host, args))
+    (host.prefix / "tool.sh").chmod(0o755)
+    host.upgrade()
+    assert host.read("code.txt") == "v2"
+    assert os.access(host.prefix / "tool.sh", os.X_OK)
