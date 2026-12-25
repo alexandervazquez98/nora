@@ -421,6 +421,12 @@ def _build_installed_prefix(tmp_path: Path) -> Path:
     return prefix
 
 
+@pytest.fixture(autouse=True)
+def _no_real_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dispatcher tests use the default prefix, which may be a real install."""
+    monkeypatch.setattr("nora.upgrade.acquire_lock", lambda _prefix: None)
+
+
 def _dirs(tmp_path: Path) -> dict[str, Any]:
     """Every host path ``run_upgrade`` touches, kept inside ``tmp_path``."""
     return {

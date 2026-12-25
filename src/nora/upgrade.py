@@ -44,6 +44,7 @@ Smoke test integration:
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -53,12 +54,13 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any, Final
+from typing import IO, Any, Final
 
 logger = logging.getLogger("nora.upgrade")
 
@@ -88,6 +90,9 @@ RESTART: Final[list[str]] = ["systemctl", "restart", "nora-mcp"]
 # after a crash continue, and still roll back to the original version.
 UPGRADE_FROM: Final[str] = "refs/nora/upgrade-from"
 UPGRADE_TO: Final[str] = "refs/nora/upgrade-to"
+
+# How long a git command that outlived a crash may still hold the index.
+INDEX_LOCK_WAIT_SECONDS: float = 10.0
 
 
 # ---------------------------------------------------------------------------
@@ -530,6 +535,29 @@ def create_backup(
     return backup_path
 
 
+def _swap_names(path: Path) -> tuple[Path, Path]:
+    """Names for the incoming and outgoing copy while ``path`` is replaced."""
+    return path.with_name(f"{path.name}.nora-restore"), path.with_name(f"{path.name}.nora-old")
+
+
+def _remove(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _finish_interrupted_restore(prefix: Path, config_dir: Path) -> None:
+    """Put back what a crash in ``restore_backup`` left under another name."""
+    for paths in _backup_source_paths(prefix=prefix, config_dir=config_dir).values():
+        for path in paths:
+            staged, previous = _swap_names(path)
+            if not os.path.lexists(path) and previous.exists():
+                previous.rename(path)
+            _remove(staged)
+            _remove(previous)
+
+
 def restore_backup(
     *,
     backup_path: Path,
@@ -577,17 +605,17 @@ def restore_backup(
                 except subprocess.CalledProcessError as exc:
                     raise BackupError(_format_failure(parent_mkdir_args, exc)) from exc
             # Copy next to the target first: if the disk is full, the live
-            # file survives.
-            staged = src.with_name(f"{src.name}.nora-restore")
-            if staged.is_dir():
-                shutil.rmtree(staged)
-            staged.unlink(missing_ok=True)
+            # file survives. Then swap, so a crash never leaves neither.
+            staged, previous = _swap_names(src)
+            _remove(staged)
             _copy_one(runner, backup_src, staged)
             if src.is_dir() and not src.is_symlink():
-                shutil.rmtree(src)
-            elif src.exists() or src.is_symlink():
-                src.unlink()
-            staged.rename(src)
+                _remove(previous)
+                src.rename(previous)
+                staged.rename(src)
+                _remove(previous)
+            else:
+                staged.replace(src)
 
 
 # ---------------------------------------------------------------------------
@@ -648,36 +676,133 @@ def _changed_paths(runner: Runner, prefix: Path, *args: str) -> list[str]:
 def _conflicting_edits(runner: Runner, prefix: Path, target_sha: str) -> list[str]:
     """Operator files that checking out ``target_sha`` would have to replace.
 
-    Git refuses most of these, but silently overwrites ignored files.
+    Git refuses most of these, but silently deletes ignored files.
     """
     changed = set(_changed_paths(runner, prefix, "HEAD", target_sha))
-    edited = changed.intersection(_changed_paths(runner, prefix, "HEAD"))
-    edited.difference_update(_generated_changes(runner, prefix))
-    added = _changed_paths(runner, prefix, "--diff-filter=A", "HEAD", target_sha)
-    in_the_way = [name for name in added if os.path.lexists(prefix / name)]
-    return sorted(edited.union(in_the_way))
+    conflicts = changed.intersection(_changed_paths(runner, prefix, "HEAD"))
+    conflicts.difference_update(_generated_changes(runner, prefix))
+    for name in _changed_paths(runner, prefix, "--diff-filter=A", "HEAD", target_sha):
+        path = prefix / name
+        if path.is_dir() and not path.is_symlink():
+            # A file replaces a directory: only the release's own files may go.
+            inside = (str(p.relative_to(prefix)) for p in path.rglob("*") if not p.is_dir())
+            conflicts.update(p for p in inside if p not in changed)
+        elif os.path.lexists(path):
+            conflicts.add(name)
+        for parent in Path(name).parents:
+            blocker = prefix / parent
+            is_file = os.path.lexists(blocker) and (blocker.is_symlink() or not blocker.is_dir())
+            if is_file and str(parent) not in changed:
+                conflicts.add(str(parent))
+    return sorted(conflicts)
 
 
-def _clean_partial_checkout(runner: Runner, prefix: Path, other: str) -> None:
+def _blob(runner: Runner, prefix: Path, spec: str) -> bytes | None:
+    """Content of ``<rev>:<path>`` (``:<path>`` for the index), or ``None``."""
+    try:
+        completed: Any = runner(
+            ["git", "cat-file", "blob", spec], check=True, capture_output=True, cwd=str(prefix)
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    content: bytes = completed.stdout
+    return content
+
+
+def _written_by_checkout(runner: Runner, prefix: Path, name: str, other: str) -> bool:
+    """Whether ``name`` is what a checkout of ``other`` leaves if it dies.
+
+    That is a missing file or the start of the new content. Anything else
+    may be the operator's work.
+    """
+    head = _blob(runner, prefix, f"HEAD:{name}")
+    new = _blob(runner, prefix, f"{other}:{name}")
+    index = _blob(runner, prefix, f":{name}")
+    if index is not None and index not in (head, new):
+        return False
+    path = prefix / name
+    if path.is_symlink():
+        content = os.fsencode(os.readlink(path))
+    elif path.is_file():
+        content = path.read_bytes()
+    else:
+        return True
+    if content == head:
+        return index != head
+    return new is not None and new.startswith(content)
+
+
+def _undo_partial_checkout(runner: Runner, prefix: Path, other: str) -> list[str]:
     """Undo files written by a checkout between HEAD and ``other`` that died.
 
-    Git moves HEAD last, so such files look like local edits. They cannot be
-    the operator's: an upgrade only starts when ``_conflicting_edits`` finds
-    none among the files that differ between the two versions.
+    Git moves HEAD last, so such files look like local edits. Returns the
+    files that differ but were not written by git; those are left alone.
     """
     changed = set(_changed_paths(runner, prefix, "HEAD", other))
-    leftovers = [name for name in _changed_paths(runner, prefix, "HEAD") if name in changed]
-    if leftovers:
-        restore = ["git", "--literal-pathspecs", "restore", "--source=HEAD", "--staged"]
-        _run_or_raise(runner, [*restore, "--worktree", "--", *leftovers], cwd=prefix)
-    for name in _changed_paths(runner, prefix, "--diff-filter=A", "HEAD", other):
+    if not changed:
+        return []
+    candidates = changed.intersection(_changed_paths(runner, prefix, "HEAD"))
+    candidates.difference_update(_generated_changes(runner, prefix))
+    added = {
+        name
+        for name in _changed_paths(runner, prefix, "--diff-filter=A", "HEAD", other)
+        if (prefix / name).is_symlink() or (prefix / name).is_file()
+    }
+    leftovers = {
+        name for name in candidates | added if _written_by_checkout(runner, prefix, name, other)
+    }
+    for name in sorted(added & leftovers):
         path = prefix / name
-        if path.is_symlink() or path.is_file():
-            path.unlink()
-            for parent in path.parents:
-                if parent == prefix or any(parent.iterdir()):
-                    break
-                parent.rmdir()
+        path.unlink()
+        for parent in path.parents:
+            if parent == prefix or any(parent.iterdir()):
+                break
+            parent.rmdir()
+    tracked = sorted(candidates & leftovers)
+    if tracked:
+        restore = ["git", "--literal-pathspecs", "restore", "--source=HEAD", "--staged"]
+        _run_or_raise(runner, [*restore, "--worktree", "--", *tracked], cwd=prefix)
+    return sorted((candidates | added) - leftovers)
+
+
+def _index_lock(runner: Runner, prefix: Path) -> Path | None:
+    """The lock file a git command holds or left behind, if there is one."""
+    args = ["git", "rev-parse", "--git-path", "index.lock"]
+    name = _run_or_raise(runner, args, cwd=prefix).stdout.strip()
+    return prefix / name if name and (prefix / name).exists() else None
+
+
+def _clear_stale_index_lock(runner: Runner, prefix: Path) -> None:
+    """Remove the lock of a git command that was killed during an upgrade.
+
+    The command may still be running if only its parent died, so give it
+    time to finish first.
+    """
+    deadline = time.monotonic() + INDEX_LOCK_WAIT_SECONDS
+    while lock := _index_lock(runner, prefix):
+        if time.monotonic() >= deadline:
+            logger.warning("removing a stale git lock: %s", lock)
+            lock.unlink(missing_ok=True)
+            return
+        time.sleep(0.1)
+
+
+def acquire_lock(prefix: Path) -> IO[str] | None:
+    """Reserve ``prefix`` for one upgrade while the returned file stays open.
+
+    The kernel releases it when the process ends, however it ends. Raises
+    ``PreFlightError`` if another upgrade holds it.
+    """
+    git_dir = Path(prefix) / ".git"
+    if not git_dir.is_dir():
+        return None
+    lock = (git_dir / "nora-upgrade.lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        lock.close()
+        raise PreFlightError(f"another upgrade is running in {prefix}") from exc
+    return lock
 
 
 def _unfinished_start(runner: Runner, prefix: Path) -> str:
@@ -880,7 +1005,10 @@ def _roll_back(
     runner = partial(runner, start_new_session=True)
 
     def restore_code() -> None:
-        _clean_partial_checkout(runner, prefix, target_sha)
+        _clear_stale_index_lock(runner, prefix)
+        kept = _undo_partial_checkout(runner, prefix, target_sha)
+        if kept:
+            raise UpgradeError(f"files edited during the upgrade were kept: {', '.join(kept)}")
         _checkout(runner, prefix, starting_ref)
 
     def restore_data() -> None:
@@ -1124,10 +1252,14 @@ def run_upgrade(
     phase = PHASE_CHECKOUT
     try:
         if unfinished_start:
+            _clear_stale_index_lock(runner, prefix_path)
+            _finish_interrupted_restore(prefix_path, config_dir)
             for other in (UPGRADE_TO, UPGRADE_FROM):
-                _clean_partial_checkout(runner, prefix_path, other)
+                _undo_partial_checkout(runner, prefix_path, other)
+        elif lock := _index_lock(runner, prefix_path):
+            raise UpgradeError(f"another git command is running, or left {lock} behind")
         conflicts = _conflicting_edits(runner, prefix_path, target_sha)
-    except (OSError, subprocess.CalledProcessError) as exc:
+    except (UpgradeError, OSError, subprocess.CalledProcessError) as exc:
         raise UpgradeFailed(
             phase=phase, backup_path=backup_path, message=f"{_describe(exc)}; upgrade not started"
         ) from exc

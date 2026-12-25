@@ -211,7 +211,7 @@ After a successful upgrade the local branch moves to the new version, so `git pu
 
 A failure in steps 3-7, including Ctrl-C or a dropped SSH session, returns the code, dependencies, configuration and catalogs to the previous version, restarts `nora-mcp` and exits 1. The stderr line names the failing phase and the backup path, and ends with `rolled back to <sha>` or `rollback INCOMPLETE` plus the steps to fix by hand.
 
-If the host loses power or the process is killed, run `sudo nora upgrade` again: it detects the unfinished upgrade and completes it, or returns to the version that was running before.
+If the host loses power or the process is killed, run `sudo nora upgrade` again: it detects the unfinished upgrade and completes it, or returns to the version that was running before. Files you edited in between are kept; if the release would replace one, the command stops and names it.
 
 `uv` must be on root's `PATH`; `sudo` often drops `~/.local/bin`.
 

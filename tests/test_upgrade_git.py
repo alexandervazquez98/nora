@@ -500,3 +500,132 @@ def test_rollback_commands_do_not_receive_the_terminal_signals(host: _Host) -> N
     first = detached.index(True)
     assert first > 0
     assert all(detached[first:])
+
+
+def _crash_at(host: _Host, match: Any) -> None:
+    """Run an upgrade that loses power when ``match(args)`` is true."""
+    run = host.run
+
+    def lose_power(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if match(args):
+            raise _PowerLoss
+        return run(args, **kwargs)
+
+    host.run = lose_power  # type: ignore[method-assign]
+    with pytest.raises(_PowerLoss):
+        host.upgrade()
+    host.run = run  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("staged", [True, False])
+def test_edits_made_after_a_crash_survive_the_retry(host: _Host, staged: bool) -> None:
+    host.publish({"code.txt": "v2"})
+    _crash_at(host, lambda args: args[0] == "uv")
+    (host.prefix / "code.txt").write_text("HOTFIX")
+    if staged:
+        _git(host.prefix, "add", "code.txt")
+    host.upgrade()
+    assert host.read("code.txt") == "HOTFIX"
+
+
+def test_edits_made_after_a_crash_stop_a_retry_that_would_replace_them(host: _Host) -> None:
+    host.publish({"code.txt": "v2", "added.txt": "release"})
+    _crash_at(host, lambda args: _is_target_checkout(host, args))
+    (host.prefix / "code.txt").write_text("HOTFIX")
+    (host.prefix / "added.txt").write_text("MY NOTES")
+    with pytest.raises(UpgradeFailed, match="added.txt, code.txt.*still unfinished"):
+        host.upgrade()
+    assert (host.read("code.txt"), host.read("added.txt")) == ("HOTFIX", "MY NOTES")
+
+
+def test_lock_left_by_a_killed_git_does_not_block_the_retry(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(upgrade_mod, "INDEX_LOCK_WAIT_SECONDS", 0.1, raising=False)
+    host.publish({"code.txt": "v2"})
+    _crash_at(host, lambda args: _is_target_checkout(host, args))
+    (host.prefix / ".git/index.lock").touch()
+    host.upgrade()
+    assert host.read("code.txt") == "v2"
+
+
+def test_lock_of_a_running_git_command_is_respected_on_a_first_run(host: _Host) -> None:
+    host.publish({"code.txt": "v2"})
+    lock = host.prefix / ".git/index.lock"
+    lock.touch()
+    with pytest.raises(UpgradeFailed, match="another git command"):
+        host.upgrade()
+    assert lock.exists()
+    assert host.read("code.txt") == "v1"
+
+
+@pytest.mark.parametrize(
+    ("mine", "theirs"), [("local", "local/x.txt"), ("local/mine.txt", "local")]
+)
+def test_ignored_files_are_not_replaced_by_a_directory_or_a_file(
+    host: _Host, mine: str, theirs: str
+) -> None:
+    host.publish({"code.txt": "v2", theirs: "release"})
+    (host.prefix / mine).parent.mkdir(exist_ok=True)
+    (host.prefix / mine).write_text("MY SECRET")
+    (host.prefix / ".git/info/exclude").write_text("local\n")
+    with pytest.raises(UpgradeFailed, match=f"{mine}.*nothing was changed"):
+        host.upgrade()
+    assert host.read(mine) == "MY SECRET"
+
+
+def test_release_may_turn_its_own_file_into_a_directory_and_back(host: _Host) -> None:
+    host.publish({"thing": "file"})
+    host.upgrade()
+    (host.origin / "thing").unlink()
+    host.publish({"thing/a.txt": "dir"})
+    host.upgrade()
+    assert host.read("thing/a.txt") == "dir"
+    (host.origin / "thing/a.txt").unlink()
+    (host.origin / "thing").rmdir()
+    host.publish({"thing": "file"})
+    host.upgrade()
+    assert host.read("thing") == "file"
+
+
+@pytest.mark.parametrize("when", ["first rename", "second rename"])
+def test_crash_while_restoring_loses_nothing(
+    host: _Host, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    host.publish({"code.txt": "v2"})
+    (host.prefix / SOURCE).write_text("operator fix")
+    host.smoke_fails = True
+    rename = Path.rename
+    seen: list[str] = []
+
+    def crash(self: Path, target: Path) -> Path:
+        if "oid-catalogs" in self.name:
+            seen.append(self.name)
+            if len(seen) == (1 if when == "first rename" else 2):
+                raise _PowerLoss
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", crash)
+    with pytest.raises(_PowerLoss):
+        host.upgrade()
+    monkeypatch.setattr(Path, "rename", rename)
+    assert (host.config / "nora.env").is_file()
+
+    host.smoke_fails = False
+    host.upgrade()
+    assert host.read(SOURCE) == "operator fix"
+    assert host.read(CATALOG) == "signed operator fix"
+    assert not list((host.prefix / "data").glob("*.nora-*"))
+
+
+def test_two_upgrades_cannot_run_at_once(host: _Host, capsys: pytest.CaptureFixture[str]) -> None:
+    from nora import __main__ as main_mod
+
+    host.publish({"code.txt": "v2"})
+    dirs = ["--prefix", str(host.prefix), "--config-dir", str(host.config)]
+    dirs += ["--state-dir", str(host.root / "state"), "--log-dir", str(host.root / "log")]
+    lock = upgrade_mod.acquire_lock(host.prefix)
+    assert lock is not None
+    assert main_mod.main(["upgrade", *dirs]) == 1
+    assert "another upgrade is running" in capsys.readouterr().err
+    assert host.read("code.txt") == "v1"

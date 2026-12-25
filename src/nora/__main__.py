@@ -407,6 +407,14 @@ def _dispatch_upgrade(args: argparse.Namespace) -> int:
     if preflight_result.reason:
         sys.stderr.write(f"{preflight_result.reason}; continuing it\n")
 
+    if not args.dry_run:
+        try:
+            # Held until this function returns.
+            _lock = upgrade_mod.acquire_lock(Path(args.prefix))
+        except upgrade_mod.PreFlightError as exc:
+            sys.stderr.write(f"nora: {exc}\n")
+            return 1
+
     backup_path: Path | None = None
     if not args.no_backup:
         timestamp = upgrade_mod._utc_timestamp()  # noqa: SLF001 — internal helper
