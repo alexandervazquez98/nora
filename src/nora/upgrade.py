@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shlex
 import shutil
 import signal
@@ -55,6 +56,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Final
 
@@ -82,14 +84,10 @@ SESSION_SIGNALS: Final = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
 UV_SYNC: Final[list[str]] = ["uv", "sync", "--frozen"]
 RESTART: Final[list[str]] = ["systemctl", "restart", "nora-mcp"]
 
-# Default paths that mirror ``scripts/install.sh`` so a
-# ``sudo nora upgrade`` with no flags Just Works on a stock install.
-# ``run_upgrade``'s signature does not expose these individually; the
-# dispatcher forwards them via env vars when operators override.
-DEFAULT_CONFIG_DIR: Final[Path] = Path("/etc/nora")
-DEFAULT_STATE_DIR: Final[Path] = Path("/var/lib/nora")
-DEFAULT_LOG_DIR: Final[Path] = Path("/var/log/nora")
-DEFAULT_USER: Final[str] = "nora"
+# Refs that exist only while an upgrade is unfinished. They let a retry
+# after a crash continue, and still roll back to the original version.
+UPGRADE_FROM: Final[str] = "refs/nora/upgrade-from"
+UPGRADE_TO: Final[str] = "refs/nora/upgrade-to"
 
 
 # ---------------------------------------------------------------------------
@@ -288,7 +286,9 @@ def preflight(
       operator can complete the first install via upgrade.
 
     ``noop=True`` is returned only when both SHAs are equal AND
-    non-empty (a fresh-clone with no commits does NOT match the target).
+    non-empty (a fresh-clone with no commits does NOT match the target),
+    and no earlier upgrade was cut short: then HEAD may already be at the
+    target without its dependencies, signatures or restart.
     """
     prefix_path = Path(prefix)
     if not prefix_path.is_dir():
@@ -333,6 +333,14 @@ def preflight(
         ) from exc
     head_raw = head_completed.stdout.strip()
     current_sha = head_raw or None
+
+    if _unfinished_start(runner, prefix_path):
+        return PreFlightResult(
+            noop=False,
+            current_sha=current_sha,
+            target_sha=target_sha,
+            reason="the previous upgrade did not finish",
+        )
 
     if current_sha is not None and current_sha == target_sha:
         return PreFlightResult(
@@ -419,7 +427,7 @@ def create_backup(
     config_dir: Path,
     state_dir: Path,
     timestamp: str,
-    backup_root: Path = Path("/var/lib/nora/upgrades"),
+    backup_root: Path,
     dry_run: bool = False,
     runner: Runner = subprocess.run,
 ) -> Path:
@@ -630,6 +638,79 @@ def _checkout(runner: Runner, prefix: Path, ref: str) -> None:
     _run_or_raise(runner, ["git", "checkout", ref], cwd=prefix)
 
 
+def _changed_paths(runner: Runner, prefix: Path, *args: str) -> list[str]:
+    diff = _run_or_raise(
+        runner, ["git", "diff", "--name-only", "--no-renames", "-z", *args, "--"], cwd=prefix
+    )
+    return [name for name in diff.stdout.split("\0") if name]
+
+
+def _conflicting_edits(runner: Runner, prefix: Path, target_sha: str) -> list[str]:
+    """Operator files that checking out ``target_sha`` would have to replace.
+
+    Git refuses most of these, but silently overwrites ignored files.
+    """
+    changed = set(_changed_paths(runner, prefix, "HEAD", target_sha))
+    edited = changed.intersection(_changed_paths(runner, prefix, "HEAD"))
+    edited.difference_update(_generated_changes(runner, prefix))
+    added = _changed_paths(runner, prefix, "--diff-filter=A", "HEAD", target_sha)
+    in_the_way = [name for name in added if os.path.lexists(prefix / name)]
+    return sorted(edited.union(in_the_way))
+
+
+def _clean_partial_checkout(runner: Runner, prefix: Path, other: str) -> None:
+    """Undo files written by a checkout between HEAD and ``other`` that died.
+
+    Git moves HEAD last, so such files look like local edits. They cannot be
+    the operator's: an upgrade only starts when ``_conflicting_edits`` finds
+    none among the files that differ between the two versions.
+    """
+    changed = set(_changed_paths(runner, prefix, "HEAD", other))
+    leftovers = [name for name in _changed_paths(runner, prefix, "HEAD") if name in changed]
+    if leftovers:
+        restore = ["git", "--literal-pathspecs", "restore", "--source=HEAD", "--staged"]
+        _run_or_raise(runner, [*restore, "--worktree", "--", *leftovers], cwd=prefix)
+    for name in _changed_paths(runner, prefix, "--diff-filter=A", "HEAD", other):
+        path = prefix / name
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+            for parent in path.parents:
+                if parent == prefix or any(parent.iterdir()):
+                    break
+                parent.rmdir()
+
+
+def _unfinished_start(runner: Runner, prefix: Path) -> str:
+    """SHA an unfinished upgrade started from, or ``""`` if there is none."""
+    args = ["git", "rev-parse", "--verify", "--quiet", f"{UPGRADE_FROM}^{{commit}}"]
+    try:
+        return _run_or_raise(runner, args, cwd=prefix).stdout.strip()
+    except subprocess.CalledProcessError:
+        return ""
+
+
+def _mark_unfinished(
+    runner: Runner, prefix: Path, *, start_sha: str, branch: str, target_sha: str, resumed: bool
+) -> None:
+    _run_or_raise(runner, ["git", "update-ref", UPGRADE_TO, target_sha], cwd=prefix)
+    if resumed:
+        return  # keep pointing at the version that last worked
+    if branch:
+        mark = ["git", "symbolic-ref", UPGRADE_FROM, f"refs/heads/{branch}"]
+    else:
+        mark = ["git", "update-ref", UPGRADE_FROM, start_sha]
+    _run_or_raise(runner, mark, cwd=prefix)
+
+
+def _mark_finished(runner: Runner, prefix: Path) -> None:
+    try:
+        for ref in (UPGRADE_FROM, UPGRADE_TO):
+            _run_or_raise(runner, ["git", "update-ref", "--no-deref", "-d", ref], cwd=prefix)
+    except subprocess.CalledProcessError as exc:
+        # Harmless: the next run repeats the upgrade instead of skipping it.
+        logger.warning("could not clear the upgrade marker: %s", _describe(exc))
+
+
 def _advance_branch(runner: Runner, prefix: Path, branch: str, starting_sha: str) -> None:
     """Move ``branch`` to the upgraded commit, so ``git pull`` keeps working.
 
@@ -714,7 +795,8 @@ def _iter_catalog_files(prefix: Path) -> list[Path]:
     """Return catalog files under ``<prefix>/data/oid-catalogs/`` for re-signing.
 
     Every ``*.json`` under the tree except ``sources/``, which holds the
-    signer's unsigned inputs. The per-file ``--vendor / --model /
+    signer's unsigned inputs, and catalogs without a source, which the
+    signer cannot rebuild. The per-file ``--vendor / --model /
     --firmware`` are derived from the path components
     (``vendor/model/firmware.json``).
     """
@@ -722,7 +804,18 @@ def _iter_catalog_files(prefix: Path) -> list[Path]:
     if not catalogs_root.is_dir():
         return []
     sources_root = catalogs_root / "sources"
-    return sorted(p for p in catalogs_root.rglob("*.json") if sources_root not in p.parents)
+    catalogs = sorted(p for p in catalogs_root.rglob("*.json") if sources_root not in p.parents)
+    if not sources_root.is_dir():
+        return catalogs  # releases from before the sources were split out
+
+    signable = []
+    for catalog in catalogs:
+        relative = catalog.relative_to(catalogs_root).with_suffix(".source.json")
+        if (sources_root / relative).is_file():
+            signable.append(catalog)
+        else:
+            logger.warning("no source file, keeping the current signature: %s", catalog)
+    return signable
 
 
 def _re_sign_catalog(
@@ -770,6 +863,7 @@ def _roll_back(
     prefix: Path,
     config_dir: Path,
     starting_ref: str,
+    target_sha: str,
     backup_path: Path | None,
     sign_env: dict[str, str],
     restart: bool,
@@ -779,7 +873,15 @@ def _roll_back(
     Every step runs even if an earlier one failed, because a partial
     rollback is better than none. Without a backup the old catalogs are
     signed again instead of restored.
+
+    Commands run in their own session: git and others install their own
+    signal handlers, so ignoring Ctrl-C here would not protect them.
     """
+    runner = partial(runner, start_new_session=True)
+
+    def restore_code() -> None:
+        _clean_partial_checkout(runner, prefix, target_sha)
+        _checkout(runner, prefix, starting_ref)
 
     def restore_data() -> None:
         if backup_path is None:
@@ -790,7 +892,7 @@ def _roll_back(
             )
 
     steps: list[tuple[str, Callable[[], object]]] = [
-        ("code", lambda: _checkout(runner, prefix, starting_ref)),
+        ("code", restore_code),
         ("dependencies", lambda: _run_or_raise(runner, UV_SYNC, cwd=prefix)),
         ("configuration and catalogs", restore_data),
     ]
@@ -805,6 +907,8 @@ def _roll_back(
         except (UpgradeError, OSError, subprocess.CalledProcessError) as exc:
             logger.error("rollback: %s failed: %s", name, _describe(exc))
             problems.append(f"{name}: {_describe(exc)}")
+    if not problems:
+        _mark_finished(runner, prefix)
     return problems
 
 
@@ -919,10 +1023,10 @@ def run_upgrade(
     prefix: Path,
     target_sha: str,
     backup_path: Path | None,
-    config_dir: Path = DEFAULT_CONFIG_DIR,
-    state_dir: Path = DEFAULT_STATE_DIR,
-    log_dir: Path = DEFAULT_LOG_DIR,
-    user: str = DEFAULT_USER,
+    config_dir: Path,
+    state_dir: Path,
+    log_dir: Path,
+    user: str,
     restart: bool = True,
     dry_run: bool = False,
     runner: Runner = subprocess.run,
@@ -942,9 +1046,9 @@ def run_upgrade(
     On success the branch that was checked out moves to ``target_sha`` when
     that is a fast-forward; otherwise HEAD stays detached.
 
-    On ANY failure, SIGINT, SIGHUP and SIGTERM included, ``_roll_back`` returns the code, the
-    dependencies, the configuration and the catalogs to the starting
-    version and restarts ``nora-mcp`` unless ``restart=False``. Then
+    On ANY failure, SIGINT, SIGHUP and SIGTERM included, ``_roll_back``
+    returns the code, the dependencies, the configuration and the catalogs
+    to the starting version and restarts ``nora-mcp`` unless ``restart=False``. Then
     ``UpgradeFailed`` is raised with the failing phase, the backup path
     and whether the rollback was complete.
     """
@@ -972,6 +1076,18 @@ def run_upgrade(
         ).stdout.strip()
     except subprocess.CalledProcessError:
         starting_branch = ""
+
+    # After a crash HEAD may already be at the new version. Go back to the
+    # version that worked, not to the unfinished one.
+    unfinished_start = _unfinished_start(runner, prefix_path)
+    if unfinished_start:
+        starting_sha = unfinished_start
+        try:
+            starting_branch = _run_or_raise(
+                runner, ["git", "symbolic-ref", "--quiet", "--short", UPGRADE_FROM], cwd=prefix_path
+            ).stdout.strip()
+        except subprocess.CalledProcessError:
+            starting_branch = ""
     starting_ref = starting_branch or starting_sha or ""
 
     # Build the env for the sign phase once. It mirrors what
@@ -1007,6 +1123,35 @@ def run_upgrade(
 
     phase = PHASE_CHECKOUT
     try:
+        if unfinished_start:
+            for other in (UPGRADE_TO, UPGRADE_FROM):
+                _clean_partial_checkout(runner, prefix_path, other)
+        conflicts = _conflicting_edits(runner, prefix_path, target_sha)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise UpgradeFailed(
+            phase=phase, backup_path=backup_path, message=f"{_describe(exc)}; upgrade not started"
+        ) from exc
+    if conflicts:
+        outcome = (
+            "the previous upgrade is still unfinished"
+            if unfinished_start
+            else "nothing was changed"
+        )
+        raise UpgradeFailed(
+            phase=phase,
+            backup_path=backup_path,
+            message=f"local files that the release also changes: {', '.join(conflicts)}; {outcome}",
+        )
+
+    try:
+        _mark_unfinished(
+            runner,
+            prefix_path,
+            start_sha=starting_sha or "",
+            branch=starting_branch,
+            target_sha=target_sha,
+            resumed=bool(unfinished_start),
+        )
         _checkout(runner, prefix_path, target_sha)
         phases_completed.append(phase)
 
@@ -1042,7 +1187,9 @@ def run_upgrade(
             prefix=prefix_path,
             config_dir=config_dir,
             starting_ref=starting_ref,
-            backup_path=backup_path,
+            target_sha=target_sha,
+            # A backup taken now holds the unfinished version's catalogs.
+            backup_path=None if unfinished_start else backup_path,
             sign_env=sign_env,
             restart=restart,
         )
@@ -1058,6 +1205,7 @@ def run_upgrade(
     _ignore_session_signals()
     if starting_branch and starting_sha:
         _advance_branch(runner, prefix_path, starting_branch, starting_sha)
+    _mark_finished(runner, prefix_path)
 
     return UpgradeResult(
         preflight=PreFlightResult(

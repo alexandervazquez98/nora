@@ -116,6 +116,9 @@ class _Host:
             target_sha=target.target_sha or "",
             backup_path=backup_path,
             config_dir=self.config,
+            state_dir=self.root / "state",
+            log_dir=self.root / "log",
+            user="nora",
             restart=restart,
             runner=self.run,
             smoke_runner=self.smoke,
@@ -172,7 +175,10 @@ def test_failed_smoke_returns_to_the_previous_version(host: _Host, backup: bool)
     assert host.read("code.txt") == "v1"
     assert host.read(CATALOG) == ("signed locally" if backup else "signed v1")
     assert host.count("uv") == 2  # upgrade, then dependencies of the old version
-    assert host.calls[-1][0] == ["systemctl", "restart", "nora-mcp"]
+    # The old version is running again once everything else is back.
+    not_git = [args for args, _ in host.calls if args[0] != "git"]
+    assert not_git[-1] == ["systemctl", "restart", "nora-mcp"]
+    assert _git(host.prefix, "for-each-ref", "refs/nora") == ""
 
 
 def test_missing_uv_rolls_back_and_says_the_rollback_is_incomplete(host: _Host) -> None:
@@ -363,3 +369,134 @@ def test_json_no_op_prints_json(host: _Host, capsys: pytest.CaptureFixture[str])
 
     assert main_mod.main(["upgrade", "--json", "--prefix", str(host.prefix)]) == 0
     assert json.loads(capsys.readouterr().out)["noop"] is True
+
+
+class _PowerLoss(BaseException):
+    """Stops the engine without any cleanup, like SIGKILL or a power cut."""
+
+
+def _is_target_checkout(host: _Host, args: list[str]) -> bool:
+    return args == ["git", "checkout", _git(host.origin, "rev-parse", "HEAD")]
+
+
+def _write_half_a_checkout(host: _Host) -> None:
+    """What git leaves when it dies while writing: HEAD has not moved."""
+    (host.prefix / "code.txt").write_text("v")
+    (host.prefix / "new").mkdir()
+    (host.prefix / "new" / "file.txt").write_text("ne")
+
+
+def test_retry_after_a_power_loss_finishes_the_upgrade(host: _Host) -> None:
+    new = host.publish({"code.txt": "v2", CATALOG: "v2", SOURCE: "v2"})
+    run = host.run
+
+    def lose_power(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[0] == "uv":
+            raise _PowerLoss
+        return run(args, **kwargs)
+
+    host.run = lose_power  # type: ignore[method-assign]
+    with pytest.raises(_PowerLoss):
+        host.upgrade()
+    host.run = run  # type: ignore[method-assign]
+    assert _git(host.prefix, "rev-parse", "HEAD") == new
+
+    state = upgrade_mod.preflight(prefix=host.prefix, ref="origin/main", runner=host.run)
+    assert (state.noop, state.reason) == (False, "the previous upgrade did not finish")
+    host.upgrade()
+    assert host.count("uv") == 1
+    assert host.read(CATALOG) == "signed v2"
+    assert _git(host.prefix, "branch", "--show-current") == "main"
+    assert upgrade_mod.preflight(prefix=host.prefix, ref="origin/main", runner=host.run).noop
+
+
+def test_failed_retry_returns_to_the_version_before_the_power_loss(host: _Host) -> None:
+    host.publish({"code.txt": "v2", CATALOG: "v2", SOURCE: "v2"})
+    run = host.run
+
+    def lose_power(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[0] == "uv":
+            raise _PowerLoss
+        return run(args, **kwargs)
+
+    host.run = lose_power  # type: ignore[method-assign]
+    with pytest.raises(_PowerLoss):
+        host.upgrade()
+    host.run = run  # type: ignore[method-assign]
+    host.smoke_fails = True
+    with pytest.raises(UpgradeFailed, match=f"rolled back to {host.old}"):
+        host.upgrade()
+    assert host.read("code.txt") == "v1"
+    assert host.read(CATALOG) == "signed v1"  # not the half-upgraded backup
+    assert _git(host.prefix, "branch", "--show-current") == "main"
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, _PowerLoss])
+def test_half_written_checkout_is_cleaned_up(host: _Host, stop: type[BaseException]) -> None:
+    host.publish({"code.txt": "v2", "new/file.txt": "new"})
+    (host.prefix / SOURCE).write_text("operator fix")
+    (host.prefix / "notes.txt").write_text("untracked")
+    run = host.run
+
+    def die(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if _is_target_checkout(host, args):
+            _write_half_a_checkout(host)
+            raise stop
+        return run(args, **kwargs)
+
+    host.run = die  # type: ignore[method-assign]
+    with pytest.raises(UpgradeFailed if stop is KeyboardInterrupt else stop):
+        host.upgrade()
+    host.run = run  # type: ignore[method-assign]
+    if stop is KeyboardInterrupt:
+        assert host.read("code.txt") == "v1"
+        assert not (host.prefix / "new").exists()
+    assert host.read(SOURCE) == "operator fix"
+
+    host.upgrade()
+    assert (host.read("code.txt"), host.read("new/file.txt")) == ("v2", "new")
+    assert host.read(SOURCE) == "operator fix"
+    assert host.read("notes.txt") == "untracked"
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_untracked_file_in_the_way_is_kept_and_nothing_changes(host: _Host, ignored: bool) -> None:
+    host.publish({"code.txt": "v2", "mine.txt": "theirs"})
+    (host.prefix / "mine.txt").write_text("mine")
+    if ignored:
+        (host.prefix / ".git/info/exclude").write_text("mine.txt\n")
+    with pytest.raises(UpgradeFailed, match="mine.txt.*nothing was changed") as excinfo:
+        host.upgrade()
+    assert excinfo.value.phase == PHASE_CHECKOUT
+    assert (host.read("mine.txt"), host.read("code.txt")) == ("mine", "v1")
+    assert host.count("systemctl") == host.count("uv") == 0
+
+
+def test_catalog_without_a_source_does_not_block_the_upgrade(
+    host: _Host, caplog: pytest.LogCaptureFixture
+) -> None:
+    host.publish({"code.txt": "v2"})
+    custom = "data/oid-catalogs/acme/radio/custom.json"
+    (host.prefix / custom).write_text("signed by hand")
+    host.upgrade()
+    assert host.read(custom) == "signed by hand"
+    assert "custom.json" in caplog.text
+
+
+def test_rollback_commands_do_not_receive_the_terminal_signals(host: _Host) -> None:
+    """git installs its own handlers, so ignoring Ctrl-C is not inherited."""
+    host.publish({"code.txt": "v2"})
+    host.smoke_fails = True
+    run = host.run
+    detached: list[bool] = []
+
+    def record(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        detached.append(bool(kwargs.get("start_new_session")))
+        return run(args, **kwargs)
+
+    host.run = record  # type: ignore[method-assign]
+    with pytest.raises(UpgradeFailed):
+        host.upgrade()
+    first = detached.index(True)
+    assert first > 0
+    assert all(detached[first:])

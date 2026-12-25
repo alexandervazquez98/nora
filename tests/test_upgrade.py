@@ -421,35 +421,35 @@ def _build_installed_prefix(tmp_path: Path) -> Path:
     return prefix
 
 
+def _dirs(tmp_path: Path) -> dict[str, Any]:
+    """Every host path ``run_upgrade`` touches, kept inside ``tmp_path``."""
+    return {
+        "config_dir": tmp_path / "etc",
+        "state_dir": tmp_path / "state",
+        "log_dir": tmp_path / "log",
+        "user": "nora",
+    }
+
+
+def _succeed(args: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+    if args == ["git", "rev-parse", "HEAD"]:
+        return _ok_completed(args, stdout="old_sha\n")
+    if args[0].endswith("verify-install.sh"):
+        report = {"checks": [], "summary": {"ok": 5, "warn": 0, "fail": 0}}
+        return _ok_completed(args, stdout=json.dumps(report))
+    return _ok_completed(args)
+
+
 def test_run_upgrade_calls_phases_in_order(tmp_path: Path) -> None:
     """The phase sequence is git checkout → uv sync → sign → restart → smoke."""
     prefix = _build_installed_prefix(tmp_path)
-    runner = MagicMock(
-        side_effect=[
-            _ok_completed(["git", "rev-parse", "HEAD"], stdout="old_sha\n"),
-            _ok_completed(["git", "branch", "--show-current"]),
-            _ok_completed(["git", "diff", "--name-only"]),
-            _ok_completed(["git", "checkout", "new_sha"]),
-            _ok_completed(["uv", "sync"]),
-            # sign_catalog per catalog.
-            _ok_completed(["<sign-catalog>"]),
-            _ok_completed(["systemctl", "restart", "nora-mcp"]),
-            _ok_completed(
-                ["verify-install.sh"],
-                stdout=json.dumps(
-                    {
-                        "checks": [],
-                        "summary": {"ok": 5, "warn": 0, "fail": 0},
-                    }
-                ),
-            ),
-        ]
-    )
+    runner = MagicMock(side_effect=_succeed)
 
     backup_path = tmp_path / "backup"
     backup_path.mkdir()
     result = run_upgrade(
         prefix=prefix,
+        **_dirs(tmp_path),
         target_sha="new_sha",
         backup_path=backup_path,
         runner=runner,
@@ -515,6 +515,8 @@ def test_run_upgrade_rolls_back_on_phase_failure(tmp_path: Path) -> None:
             raise subprocess.CalledProcessError(
                 returncode=1, cmd=args, output="", stderr="hmac mismatch"
             )
+        if args[0] in {"cp", "install"}:
+            return subprocess.run(args, **kwargs)
         return _ok_completed(args)
 
     runner = MagicMock(side_effect=side_effect)
@@ -522,6 +524,7 @@ def test_run_upgrade_rolls_back_on_phase_failure(tmp_path: Path) -> None:
     with pytest.raises(UpgradeFailed) as excinfo:
         run_upgrade(
             prefix=prefix,
+            **_dirs(tmp_path),
             target_sha="new_sha",
             backup_path=backup_path,
             runner=runner,
@@ -531,6 +534,8 @@ def test_run_upgrade_rolls_back_on_phase_failure(tmp_path: Path) -> None:
     err = excinfo.value
     assert err.phase == PHASE_SIGN_CATALOG
     assert err.backup_path == backup_path
+    assert "INCOMPLETE" not in str(err)
+    assert (tmp_path / "etc" / "nora.env").read_text() == "x=1\n"
     # Rollback invoked restore_backup (install -d + cp -a observed)
     # AND the post-rollback best-effort systemctl restart.
     argvs = [call.args[0] for call in runner.call_args_list]
@@ -543,23 +548,11 @@ def test_run_upgrade_rolls_back_on_phase_failure(tmp_path: Path) -> None:
 def test_run_upgrade_no_restart_skips_systemctl(tmp_path: Path) -> None:
     """``restart=False`` skips the systemctl restart phase entirely."""
     prefix = _build_installed_prefix(tmp_path)
-    runner = MagicMock(
-        side_effect=[
-            _ok_completed(["git", "rev-parse", "HEAD"], stdout="old_sha\n"),
-            _ok_completed(["git", "branch", "--show-current"]),
-            _ok_completed(["git", "diff", "--name-only"]),
-            _ok_completed(["git", "checkout", "new_sha"]),
-            _ok_completed(["uv", "sync"]),
-            _ok_completed(["<sign-catalog>"]),
-            _ok_completed(
-                ["verify-install.sh"],
-                stdout=json.dumps({"checks": [], "summary": {"ok": 5, "warn": 0, "fail": 0}}),
-            ),
-        ]
-    )
+    runner = MagicMock(side_effect=_succeed)
 
     result = run_upgrade(
         prefix=prefix,
+        **_dirs(tmp_path),
         target_sha="new_sha",
         backup_path=None,
         restart=False,
@@ -583,15 +576,11 @@ def test_run_upgrade_dry_run_does_not_call_subprocess_for_mutating_phases(
 ) -> None:
     """``dry_run=True`` records no mutating subprocess calls — only pre-flight reads."""
     prefix = _build_installed_prefix(tmp_path)
-    runner = MagicMock(
-        side_effect=[
-            _ok_completed(["git", "rev-parse", "HEAD"], stdout="old_sha\n"),
-            _ok_completed(["git", "branch", "--show-current"]),
-        ]
-    )
+    runner = MagicMock(side_effect=_succeed)
 
     result = run_upgrade(
         prefix=prefix,
+        **_dirs(tmp_path),
         target_sha="new_sha",
         backup_path=tmp_path / "backup_dir",
         dry_run=True,
@@ -601,7 +590,7 @@ def test_run_upgrade_dry_run_does_not_call_subprocess_for_mutating_phases(
 
     argvs = [call.args[0] for call in runner.call_args_list]
     # Only read-only git commands ran.
-    assert argvs == [["git", "rev-parse", "HEAD"], ["git", "branch", "--show-current"]], (
+    assert {tuple(a[:2]) for a in argvs} == {("git", "rev-parse"), ("git", "branch")}, (
         f"dry-run must NOT call any mutating subprocess; argvs={argvs!r}"
     )
     # Result still records every phase so the operator can audit.

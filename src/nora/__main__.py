@@ -404,6 +404,9 @@ def _dispatch_upgrade(args: argparse.Namespace) -> int:
             sys.stdout.flush()
         return 0
 
+    if preflight_result.reason:
+        sys.stderr.write(f"{preflight_result.reason}; continuing it\n")
+
     backup_path: Path | None = None
     if not args.no_backup:
         timestamp = upgrade_mod._utc_timestamp()  # noqa: SLF001 — internal helper

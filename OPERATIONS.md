@@ -201,15 +201,17 @@ Phases (run in order; rollback fires on any failure):
 
 1. **Pre-flight**: `git fetch origin`, then resolve the target SHA; no-op if already at target.
 2. **Backup**: `/etc/nora/{nora.env,nora-mcp.env,signing_key}` + `<prefix>/data/{devices.yaml,oid-catalogs/}` copied to `<state-dir>/upgrades/<UTC-timestamp>/` (root 0700). A `MANIFEST.txt` records the pre-upgrade SHA and timestamp.
-3. **`git checkout <target-sha>`** inside `<prefix>`. Local changes to signed catalogs and `uv.lock` are discarded because they are regenerated. Any other local edit is kept, including `data/oid-catalogs/sources/`; if the release changes the same file, the upgrade stops.
+3. **`git checkout <target-sha>`** inside `<prefix>`. Local changes to signed catalogs and `uv.lock` are discarded because they are regenerated. Any other local edit is kept, including `data/oid-catalogs/sources/`; if the release changes the same file, the upgrade stops before changing anything.
 4. **`uv sync --frozen`** to install the locked dependencies.
-5. **Re-sign catalogs** under `<prefix>/data/oid-catalogs/` with the key in `nora.env`.
+5. **Re-sign catalogs** under `<prefix>/data/oid-catalogs/` with the key in `nora.env`. A catalog without a file in `sources/` keeps its current signature.
 6. **`systemctl restart nora-mcp`** (skippable via `--no-restart`).
 7. **Smoke test**: `scripts/verify-install.sh --json --strict` against the upgraded install. Any FAIL or WARN aborts and triggers rollback.
 
 After a successful upgrade the local branch moves to the new version, so `git pull` keeps working. After a downgrade, or if the branch has local commits, `HEAD` stays detached; run `git checkout main` before using `git pull` again.
 
 A failure in steps 3-7, including Ctrl-C or a dropped SSH session, returns the code, dependencies, configuration and catalogs to the previous version, restarts `nora-mcp` and exits 1. The stderr line names the failing phase and the backup path, and ends with `rolled back to <sha>` or `rollback INCOMPLETE` plus the steps to fix by hand.
+
+If the host loses power or the process is killed, run `sudo nora upgrade` again: it detects the unfinished upgrade and completes it, or returns to the version that was running before.
 
 `uv` must be on root's `PATH`; `sudo` often drops `~/.local/bin`.
 
