@@ -54,6 +54,10 @@ CI is defined in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 It runs **sequentially** (not parallel) for stability — the same `make test`
 target as pre-PR. PRs get a green check when all jobs pass.
 
+CI also runs `uv lock --check`. After any change to `pyproject.toml`,
+including a version bump for a release, run `uv lock` and commit `uv.lock`
+in the same change.
+
 ## Adding tests
 
 The biggest performance lever in this repo is whether a test boots a

@@ -36,6 +36,10 @@ jobs:
       - name: Set up Python
         run: uv python install ${{ env.PYTHON_VERSION }}
 
+      # `uv sync --frozen` does not compare the lock with pyproject.toml.
+      - name: Check uv.lock is up to date
+        run: uv lock --check
+
       # ------------------------------------------------------------------
       # Cache layer #1: uv's downloaded wheels.
       # Key = lockfile hash; falls back to a fresh download on miss.
