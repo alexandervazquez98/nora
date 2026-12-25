@@ -187,7 +187,7 @@ Useful flags:
 
 | Flag | Effect |
 |---|---|
-| `--ref REF` | Target git ref (default `origin/main`). Accepts tags, branches, and full commit SHAs. |
+| `--ref REF` | Target git ref (default `origin/main`). Accepts tags, commit SHAs and branches; a branch name means the branch on `origin`. |
 | `--dry-run` | Print every phase without changing the install or restarting services. Still runs `git fetch`. |
 | `--check-only` | Pre-flight only: `git fetch`, check that the ref resolves, and exit. |
 | `--no-backup` | Skip the pre-upgrade backup. A rollback still restores code and dependencies, and signs the old catalogs again. |
@@ -201,13 +201,15 @@ Phases (run in order; rollback fires on any failure):
 
 1. **Pre-flight**: `git fetch origin`, then resolve the target SHA; no-op if already at target.
 2. **Backup**: `/etc/nora/{nora.env,nora-mcp.env,signing_key}` + `<prefix>/data/{devices.yaml,oid-catalogs/}` copied to `<state-dir>/upgrades/<UTC-timestamp>/` (root 0700). A `MANIFEST.txt` records the pre-upgrade SHA and timestamp.
-3. **`git checkout <target-sha>`** (detached HEAD) inside `<prefix>`. Local changes to `data/oid-catalogs/` and `uv.lock` are discarded because they are regenerated; any other local edit stops the upgrade.
+3. **`git checkout <target-sha>`** inside `<prefix>`. Local changes to signed catalogs and `uv.lock` are discarded because they are regenerated. Any other local edit is kept, including `data/oid-catalogs/sources/`; if the release changes the same file, the upgrade stops.
 4. **`uv sync --frozen`** to install the locked dependencies.
 5. **Re-sign catalogs** under `<prefix>/data/oid-catalogs/` with the key in `nora.env`.
 6. **`systemctl restart nora-mcp`** (skippable via `--no-restart`).
 7. **Smoke test**: `scripts/verify-install.sh --json --strict` against the upgraded install. Any FAIL or WARN aborts and triggers rollback.
 
-A failure in steps 3-7 returns the code, dependencies, configuration and catalogs to the previous version, restarts `nora-mcp` and exits 1. The stderr line names the failing phase and the backup path, and ends with `rolled back to <sha>` or `rollback INCOMPLETE` plus the steps to fix by hand.
+After a successful upgrade the local branch moves to the new version, so `git pull` keeps working. After a downgrade, or if the branch has local commits, `HEAD` stays detached; run `git checkout main` before using `git pull` again.
+
+A failure in steps 3-7, including Ctrl-C or a dropped SSH session, returns the code, dependencies, configuration and catalogs to the previous version, restarts `nora-mcp` and exits 1. The stderr line names the failing phase and the backup path, and ends with `rolled back to <sha>` or `rollback INCOMPLETE` plus the steps to fix by hand.
 
 `uv` must be on root's `PATH`; `sudo` often drops `~/.local/bin`.
 

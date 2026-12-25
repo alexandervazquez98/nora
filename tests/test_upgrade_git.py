@@ -8,6 +8,8 @@ disk after a failure. Here git, ``cp`` and ``install`` are real; only
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -94,8 +96,10 @@ class _Host:
             args, int(self.smoke_fails), json.dumps({"checks": checks, "summary": summary}), ""
         )
 
-    def upgrade(self, *, backup: bool = True, restart: bool = True) -> upgrade_mod.UpgradeResult:
-        target = upgrade_mod.preflight(prefix=self.prefix, ref="origin/main", runner=self.run)
+    def upgrade(
+        self, *, backup: bool = True, restart: bool = True, ref: str = "origin/main"
+    ) -> upgrade_mod.UpgradeResult:
+        target = upgrade_mod.preflight(prefix=self.prefix, ref=ref, runner=self.run)
         backup_path = None
         if backup:
             backup_path = upgrade_mod.create_backup(
@@ -235,3 +239,127 @@ def test_cli_reports_a_backup_failure(
     assert main_mod.main(["upgrade", "--prefix", str(host.prefix)]) == 1
     assert "backup failed: disk full" in capsys.readouterr().err
     assert host.read("code.txt") == "v1"
+
+
+@pytest.mark.parametrize("restart", [True, False])
+def test_verify_install_accepts_the_options_it_is_given(host: _Host, restart: bool) -> None:
+    host.publish({"code.txt": "v2"})
+    seen: list[list[str]] = []
+    fake = host.smoke
+
+    def record(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(args)
+        return fake(args, **kwargs)
+
+    host.smoke = record  # type: ignore[method-assign]
+    host.upgrade(restart=restart)
+    script = Path(__file__).parents[1] / "scripts" / "verify-install.sh"
+    # The real script parses every option before `--help` ends it with 0.
+    real = subprocess.run(["bash", str(script), *seen[0][1:], "--help"], capture_output=True)
+    assert real.returncode == 0, real.stderr
+
+
+@pytest.mark.parametrize("backup", [True, False])
+@pytest.mark.parametrize("smoke_fails", [True, False])
+def test_edited_catalog_sources_are_kept(host: _Host, backup: bool, smoke_fails: bool) -> None:
+    host.publish({"code.txt": "v2"})
+    (host.prefix / SOURCE).write_text("operator fix")
+    _git(host.prefix, "add", SOURCE)
+    host.smoke_fails = smoke_fails
+    if smoke_fails:
+        with pytest.raises(UpgradeFailed):
+            host.upgrade(backup=backup)
+    else:
+        host.upgrade(backup=backup)
+        assert host.read(CATALOG) == "signed operator fix"
+    assert host.read(SOURCE) == "operator fix"
+
+
+def test_edited_source_that_the_release_also_changes_stops_the_upgrade(host: _Host) -> None:
+    host.publish({SOURCE: "v2"})
+    (host.prefix / SOURCE).write_text("operator fix")
+    with pytest.raises(UpgradeFailed) as excinfo:
+        host.upgrade()
+    assert excinfo.value.phase == PHASE_CHECKOUT
+    assert host.read(SOURCE) == "operator fix"
+
+
+@pytest.mark.parametrize("name", ["SIGHUP", "SIGTERM", "SIGINT"])
+def test_signals_roll_back_and_cannot_interrupt_the_rollback(host: _Host, name: str) -> None:
+    host.publish({"code.txt": "v2"})
+    number = getattr(signal, name)
+    before = signal.getsignal(number)
+    run = host.run
+
+    def signalled(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[0] == "uv":  # once while upgrading, once while rolling back
+            os.kill(os.getpid(), number)
+        return run(args, **kwargs)
+
+    # A plain default action would kill the test run instead of failing.
+    signal.signal(number, lambda *_: None)
+    try:
+        host.run = signalled  # type: ignore[method-assign]
+        with pytest.raises(UpgradeFailed, match=f"{name}.*rolled back to"):
+            host.upgrade()
+    finally:
+        signal.signal(number, before)
+    assert host.read("code.txt") == "v1"
+
+
+def test_git_pull_still_works_after_an_upgrade(host: _Host) -> None:
+    host.publish({"code.txt": "v2"})
+    host.upgrade()
+    assert _git(host.prefix, "branch", "--show-current") == "main"
+    newest = host.publish({"code.txt": "v3"})
+    _git(host.prefix, "pull", "-q", "--ff-only")
+    assert _git(host.prefix, "rev-parse", "HEAD") == newest
+
+
+def test_local_commits_stay_on_their_branch(host: _Host) -> None:
+    host.publish({"code.txt": "v2"})
+    (host.prefix / "local.txt").write_text("mine")
+    _git(host.prefix, "add", "local.txt")
+    _git(host.prefix, "commit", "-q", "-m", "local")
+    mine = _git(host.prefix, "rev-parse", "main")
+    host.upgrade()
+    assert _git(host.prefix, "rev-parse", "main") == mine
+    assert host.read("code.txt") == "v2"
+
+
+def test_branch_name_means_the_remote_branch(host: _Host) -> None:
+    new = host.publish({"code.txt": "v2"})
+    result = upgrade_mod.preflight(prefix=host.prefix, ref="main", runner=host.run)
+    assert result.target_sha == new
+
+
+def test_failed_restore_keeps_the_live_catalogs(host: _Host) -> None:
+    host.publish({"code.txt": "v2"})
+    host.smoke_fails = True
+    run = host.run
+
+    def disk_full(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[0] == "cp" and "backups" in args[2] and args[2].endswith("oid-catalogs"):
+            raise subprocess.CalledProcessError(1, args, stderr="No space left on device")
+        return run(args, **kwargs)
+
+    host.run = disk_full  # type: ignore[method-assign]
+    with pytest.raises(UpgradeFailed, match="rollback INCOMPLETE.*No space left"):
+        host.upgrade()
+    assert (host.prefix / CATALOG).is_file()
+
+
+@pytest.mark.parametrize(
+    "line",
+    ['K="v" # prod', "K=v # prod", "export K='v'", "K=v"],
+)
+def test_env_file_is_read_like_the_shell_does(tmp_path: Path, line: str) -> None:
+    (tmp_path / "nora.env").write_text(f"{line}\nBROKEN='unclosed\n")
+    assert upgrade_mod._source_env_file(tmp_path) == {"K": "v"}
+
+
+def test_json_no_op_prints_json(host: _Host, capsys: pytest.CaptureFixture[str]) -> None:
+    from nora import __main__ as main_mod
+
+    assert main_mod.main(["upgrade", "--json", "--prefix", str(host.prefix)]) == 0
+    assert json.loads(capsys.readouterr().out)["noop"] is True

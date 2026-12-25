@@ -428,7 +428,7 @@ def test_run_upgrade_calls_phases_in_order(tmp_path: Path) -> None:
         side_effect=[
             _ok_completed(["git", "rev-parse", "HEAD"], stdout="old_sha\n"),
             _ok_completed(["git", "branch", "--show-current"]),
-            _ok_completed(["git", "checkout", "HEAD", "--", "<generated>"]),
+            _ok_completed(["git", "diff", "--name-only"]),
             _ok_completed(["git", "checkout", "new_sha"]),
             _ok_completed(["uv", "sync"]),
             # sign_catalog per catalog.
@@ -547,7 +547,7 @@ def test_run_upgrade_no_restart_skips_systemctl(tmp_path: Path) -> None:
         side_effect=[
             _ok_completed(["git", "rev-parse", "HEAD"], stdout="old_sha\n"),
             _ok_completed(["git", "branch", "--show-current"]),
-            _ok_completed(["git", "checkout", "HEAD", "--", "<generated>"]),
+            _ok_completed(["git", "diff", "--name-only"]),
             _ok_completed(["git", "checkout", "new_sha"]),
             _ok_completed(["uv", "sync"]),
             _ok_completed(["<sign-catalog>"]),

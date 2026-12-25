@@ -48,9 +48,12 @@ import json
 import logging
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -73,10 +76,8 @@ PHASE_SIGN_CATALOG: Final[str] = "sign_catalog"
 PHASE_RESTART: Final[str] = "systemctl_restart"
 PHASE_SMOKE: Final[str] = "verify_install_smoke"
 
-# Tracked files that a working install rewrites: catalogs are signed with
-# the local key, and older releases ran a plain `uv sync`, which can
-# rewrite the lock. Both are regenerated, so they must not block a checkout.
-GENERATED_PATHS: Final[tuple[str, ...]] = ("data/oid-catalogs", "uv.lock")
+# Signals that end a session: Ctrl-C, a dropped SSH connection, `kill`.
+SESSION_SIGNALS: Final = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
 
 UV_SYNC: Final[list[str]] = ["uv", "sync", "--frozen"]
 RESTART: Final[list[str]] = ["systemctl", "restart", "nora-mcp"]
@@ -276,10 +277,10 @@ def preflight(
     updates remote-tracking refs, so ``--check-only`` and ``--dry-run``
     run it too.
 
-    Then runs two ``git rev-parse`` invocations inside ``<prefix>``:
+    Then runs ``git rev-parse`` inside ``<prefix>``:
 
     * ``git rev-parse --verify <ref>^{commit}`` — resolves the ref to a
-      full SHA. A non-zero exit (ambiguous, missing, etc.) raises
+      full SHA, trying ``origin/<ref>`` first. A non-zero exit (ambiguous, missing, etc.) raises
       ``PreFlightError`` carrying the git stderr.
     * ``git rev-parse HEAD`` — captures the live HEAD. Returns
       ``current_sha=None`` when HEAD is unborn (fresh clone, no commits
@@ -303,18 +304,23 @@ def preflight(
             f"preflight: cannot fetch origin — {_format_failure(fetch_args, exc)}"
         ) from exc
 
-    # Resolve the target ref to a full SHA. `^{commit}` dereferences
-    # tags and branches; without it, `git rev-parse --verify v0.3.8`
-    # could return a tag-object SHA instead of the underlying commit,
-    # which would never match `git rev-parse HEAD`.
+    # Resolve the target ref to a full SHA. `^{commit}` dereferences tags:
+    # without it, `git rev-parse --verify v0.3.8` could return a tag-object
+    # SHA, which would never match `git rev-parse HEAD`. A branch name means
+    # the branch on origin; the local copy may be stale.
+    remote_args = ["git", "rev-parse", "--verify", f"refs/remotes/origin/{ref}^{{commit}}"]
     verify_args = ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"]
     try:
-        verify_completed = _run_or_raise(runner, verify_args, cwd=prefix_path)
-    except subprocess.CalledProcessError as exc:
-        raise PreFlightError(
-            f"preflight: cannot resolve ref {ref!r} — {_format_failure(verify_args, exc)}"
-        ) from exc
-    target_sha = verify_completed.stdout.strip()
+        target_sha = _run_or_raise(runner, remote_args, cwd=prefix_path).stdout.strip()
+    except subprocess.CalledProcessError:
+        target_sha = ""
+    if not target_sha:
+        try:
+            target_sha = _run_or_raise(runner, verify_args, cwd=prefix_path).stdout.strip()
+        except subprocess.CalledProcessError as exc:
+            raise PreFlightError(
+                f"preflight: cannot resolve ref {ref!r} — {_format_failure(verify_args, exc)}"
+            ) from exc
 
     # Read current HEAD. An unborn HEAD (no commits yet) yields empty
     # stdout and rc=0; we surface that as `current_sha=None`.
@@ -562,13 +568,18 @@ def restore_backup(
                     _run_or_raise(runner, parent_mkdir_args)
                 except subprocess.CalledProcessError as exc:
                     raise BackupError(_format_failure(parent_mkdir_args, exc)) from exc
-            # Remove the live target before copy so a stale file
-            # does not survive the rollback.
+            # Copy next to the target first: if the disk is full, the live
+            # file survives.
+            staged = src.with_name(f"{src.name}.nora-restore")
+            if staged.is_dir():
+                shutil.rmtree(staged)
+            staged.unlink(missing_ok=True)
+            _copy_one(runner, backup_src, staged)
             if src.is_dir() and not src.is_symlink():
                 shutil.rmtree(src)
             elif src.exists() or src.is_symlink():
                 src.unlink()
-            _copy_one(runner, backup_src, src)
+            staged.rename(src)
 
 
 # ---------------------------------------------------------------------------
@@ -583,14 +594,87 @@ def _describe(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
 
 
-def _checkout(runner: Runner, prefix: Path, ref: str) -> None:
-    """Check out ``ref``, discarding changes to generated files only.
+def _generated_changes(runner: Runner, prefix: Path) -> list[str]:
+    """Tracked files with local changes that can be generated again.
 
-    Any other local edit still makes git refuse, so operator changes are
-    never overwritten.
+    Signed catalogs differ from the repository because they carry the local
+    key, and older releases ran a plain ``uv sync``, which can rewrite the
+    lock. A catalog without a source file cannot be rebuilt, and sources
+    are edited by hand, so neither is listed.
     """
-    _run_or_raise(runner, ["git", "checkout", "HEAD", "--", *GENERATED_PATHS], cwd=prefix)
+    root = "data/oid-catalogs/"
+    diff = _run_or_raise(
+        runner,
+        ["git", "diff", "--name-only", "-z", "--diff-filter=MDT", "HEAD", "--", root, "uv.lock"],
+        cwd=prefix,
+    )
+
+    def is_generated(name: str) -> bool:
+        if name == "uv.lock":
+            return True
+        source = Path(root, "sources", name.removeprefix(root)).with_suffix(".source.json")
+        return name.endswith(".json") and (prefix / source).is_file()
+
+    return [name for name in diff.stdout.split("\0") if name and is_generated(name)]
+
+
+def _checkout(runner: Runner, prefix: Path, ref: str) -> None:
+    """Check out ``ref``, discarding local changes to generated files only.
+
+    Git keeps every other local edit, and refuses the checkout when the
+    edit and ``ref`` touch the same file.
+    """
+    generated = _generated_changes(runner, prefix)
+    if generated:
+        _run_or_raise(runner, ["git", "checkout", "HEAD", "--", *generated], cwd=prefix)
     _run_or_raise(runner, ["git", "checkout", ref], cwd=prefix)
+
+
+def _advance_branch(runner: Runner, prefix: Path, branch: str, starting_sha: str) -> None:
+    """Move ``branch`` to the upgraded commit, so ``git pull`` keeps working.
+
+    Skipped when the branch has commits that the new version lacks (local
+    commits, or a downgrade): HEAD stays detached and the branch untouched.
+    """
+    try:
+        _run_or_raise(
+            runner, ["git", "merge-base", "--is-ancestor", starting_sha, "HEAD"], cwd=prefix
+        )
+        _run_or_raise(runner, ["git", "checkout", "-B", branch], cwd=prefix)
+    except subprocess.CalledProcessError:
+        logger.warning("HEAD stays detached: %s was not moved to the new version", branch)
+
+
+@contextmanager
+def _session_signals_raise() -> Iterator[None]:
+    """Turn the first session signal into ``KeyboardInterrupt``.
+
+    Later ones are ignored, also by child processes, so they cannot stop
+    the rollback. Signals that were already ignored (``nohup``) stay so.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = {n: signal.getsignal(n) for n in SESSION_SIGNALS}
+    active = [n for n, handler in previous.items() if handler is not signal.SIG_IGN]
+
+    def interrupt(number: int, _frame: object) -> None:
+        _ignore_session_signals()
+        raise KeyboardInterrupt(f"interrupted by {signal.Signals(number).name}")
+
+    try:
+        for number in active:
+            signal.signal(number, interrupt)
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+def _ignore_session_signals() -> None:
+    if threading.current_thread() is threading.main_thread():
+        for number in SESSION_SIGNALS:
+            signal.signal(number, signal.SIG_IGN)
 
 
 def _source_env_file(config_dir: Path) -> dict[str, str]:
@@ -599,28 +683,25 @@ def _source_env_file(config_dir: Path) -> dict[str, str]:
     Mirrors ``install.sh::phase_catalog``'s ``set -a; . file; set +a``
     pattern but returns a dict so we can pass it via ``env=`` to the
     Python subprocess (avoids a shell round-trip and keeps the argv
-    list visible to test stubs). Lines that start with ``#`` and
-    blank lines are skipped; lines without ``=`` are skipped; values
-    have surrounding single or double quotes stripped.
+    list visible to test stubs). ``shlex`` applies the shell's rules for
+    quotes, comments and ``export``; lines it cannot parse are skipped.
     """
     env_file = Path(config_dir) / "nora.env"
     env: dict[str, str] = {}
     if not env_file.is_file():
         return env
     for raw_line in env_file.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
+        try:
+            words = shlex.split(raw_line, comments=True)
+        except ValueError:
+            # Do not log the line: it may hold a secret.
+            logger.warning("skipping a line with unbalanced quotes in %s", env_file)
             continue
-        if "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        key = key.strip()
-        value = value.strip()
-        # Strip surrounding quotes (single or double) so
-        # `KEY="value"` and `KEY=value` are equivalent.
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        env[key] = value
+        if words[:1] == ["export"]:
+            words = words[1:]
+        if words and "=" in words[0]:
+            key, _, value = words[0].partition("=")
+            env[key] = value
     return env
 
 
@@ -711,6 +792,7 @@ def _roll_back(
     if restart:
         steps.append(("restart", lambda: _run_or_raise(runner, RESTART)))
 
+    _ignore_session_signals()
     problems: list[str] = []
     for name, step in steps:
         try:
@@ -767,7 +849,7 @@ def _smoke_runner(
         user,
     ]
     if skip_systemd:
-        verify_args.append("--no-systemd")
+        verify_args.append("--skip-systemd")
     if check_http:
         verify_args.append("--check-http")
     try:
@@ -826,6 +908,7 @@ def _smoke_runner(
     return report
 
 
+@_session_signals_raise()
 def run_upgrade(
     *,
     prefix: Path,
@@ -851,7 +934,10 @@ def run_upgrade(
     4. ``systemctl restart nora-mcp`` (skipped when ``restart=False``)
     5. ``scripts/verify-install.sh --json --strict`` (smoke test)
 
-    On ANY failure, Ctrl-C included, ``_roll_back`` returns the code, the
+    On success the branch that was checked out moves to ``target_sha`` when
+    that is a fast-forward; otherwise HEAD stays detached.
+
+    On ANY failure, SIGINT, SIGHUP and SIGTERM included, ``_roll_back`` returns the code, the
     dependencies, the configuration and the catalogs to the starting
     version and restarts ``nora-mcp`` unless ``restart=False``. Then
     ``UpgradeFailed`` is raised with the failing phase, the backup path
@@ -876,10 +962,12 @@ def run_upgrade(
     # Return to the branch, if there was one: `install.sh` updates with
     # `git pull`, which needs it.
     try:
-        branch = _run_or_raise(runner, ["git", "branch", "--show-current"], cwd=prefix_path)
-        starting_ref = branch.stdout.strip() or starting_sha or ""
+        starting_branch = _run_or_raise(
+            runner, ["git", "branch", "--show-current"], cwd=prefix_path
+        ).stdout.strip()
     except subprocess.CalledProcessError:
-        starting_ref = starting_sha or ""
+        starting_branch = ""
+    starting_ref = starting_branch or starting_sha or ""
 
     # Build the env for the sign phase once. It mirrors what
     # ``install.sh::phase_catalog`` does with ``set -a; . file; set +a``.
@@ -961,6 +1049,10 @@ def run_upgrade(
         raise UpgradeFailed(
             phase=phase, backup_path=backup_path, message=f"{_describe(exc)}; {outcome}"
         ) from exc
+
+    _ignore_session_signals()
+    if starting_branch and starting_sha:
+        _advance_branch(runner, prefix_path, starting_branch, starting_sha)
 
     return UpgradeResult(
         preflight=PreFlightResult(

@@ -388,6 +388,9 @@ def _dispatch_upgrade(args: argparse.Namespace) -> int:
 
     if preflight_result.noop:
         sys.stderr.write(f"already at {preflight_result.target_sha}, nothing to do\n")
+        if args.json:
+            sys.stdout.write(json.dumps(_serialise_for_json(preflight_result)) + "\n")
+            sys.stdout.flush()
         return 0
 
     if args.check_only:
