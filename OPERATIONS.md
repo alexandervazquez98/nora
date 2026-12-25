@@ -188,10 +188,10 @@ Useful flags:
 | Flag | Effect |
 |---|---|
 | `--ref REF` | Target git ref (default `origin/main`). Accepts tags, branches, and full commit SHAs. |
-| `--dry-run` | Print every phase without mutating the filesystem or restarting services. |
-| `--check-only` | Pre-flight only — verify the ref resolves and exit. |
-| `--no-backup` | Skip the pre-upgrade backup. Operator manages snapshots externally. |
-| `--no-restart` | Don't restart `nora-mcp` after upgrade. Useful for offline validation. |
+| `--dry-run` | Print every phase without changing the install or restarting services. Still runs `git fetch`. |
+| `--check-only` | Pre-flight only: `git fetch`, check that the ref resolves, and exit. |
+| `--no-backup` | Skip the pre-upgrade backup. A rollback still restores code and dependencies, and signs the old catalogs again. |
+| `--no-restart` | Never restart `nora-mcp`, not even after a rollback. Useful for offline validation. |
 | `--json` | Emit machine-readable JSON to stdout (suitable for CI / Ansible). |
 | `--prefix PATH` | Install prefix (default `/opt/nora`). |
 | `--config-dir PATH` | Runtime config dir (default `/etc/nora`). |
@@ -199,15 +199,17 @@ Useful flags:
 
 Phases (run in order; rollback fires on any failure):
 
-1. **Pre-flight** — `git rev-parse --verify origin/<ref>^{commit}` resolves the target SHA; no-op if already at target.
-2. **Backup** — `/etc/nora/{nora.env,nora-mcp.env,signing_key}` + `<prefix>/data/{devices.yaml,oid-catalogs/}` copied to `/var/lib/nora/upgrades/<UTC-timestamp>/` (root 0700). A `MANIFEST.txt` records the pre-upgrade SHA + ref + timestamp.
-3. **`git fetch origin`** + `git checkout <target-sha>` (detached HEAD) inside `<prefix>`.
-4. **`uv sync`** to refresh dependencies.
-5. **Re-sign catalogs** under `<prefix>/data/oid-catalogs/` so the HMAC envelope matches the new tree.
+1. **Pre-flight**: `git fetch origin`, then resolve the target SHA; no-op if already at target.
+2. **Backup**: `/etc/nora/{nora.env,nora-mcp.env,signing_key}` + `<prefix>/data/{devices.yaml,oid-catalogs/}` copied to `<state-dir>/upgrades/<UTC-timestamp>/` (root 0700). A `MANIFEST.txt` records the pre-upgrade SHA and timestamp.
+3. **`git checkout <target-sha>`** (detached HEAD) inside `<prefix>`. Local changes to `data/oid-catalogs/` and `uv.lock` are discarded because they are regenerated; any other local edit stops the upgrade.
+4. **`uv sync --frozen`** to install the locked dependencies.
+5. **Re-sign catalogs** under `<prefix>/data/oid-catalogs/` with the key in `nora.env`.
 6. **`systemctl restart nora-mcp`** (skippable via `--no-restart`).
-7. **Smoke test** — `scripts/verify-install.sh --json --strict` against the upgraded install. Any FAIL or WARN aborts and triggers rollback.
+7. **Smoke test**: `scripts/verify-install.sh --json --strict` against the upgraded install. Any FAIL or WARN aborts and triggers rollback.
 
-Rollback restores the backup, restarts `nora-mcp`, and exits non-zero with a stderr line naming the failing phase + backup path.
+A failure in steps 3-7 returns the code, dependencies, configuration and catalogs to the previous version, restarts `nora-mcp` and exits 1. The stderr line names the failing phase and the backup path, and ends with `rolled back to <sha>` or `rollback INCOMPLETE` plus the steps to fix by hand.
+
+`uv` must be on root's `PATH`; `sudo` often drops `~/.local/bin`.
 
 **Manual fallback** (kept for air-gapped hosts, custom packagers, and recovery from a wedged `nora upgrade`):
 
@@ -374,7 +376,7 @@ for the deployment guide.
 
 | Symptom (stderr)                                                                    | Likely cause                                                                | Fix                                                                                                  |
 |--------------------------------------------------------------------------------------|-----------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------|
-| `nora upgrade` failed mid-flight (exit 1 with `phase=<name>` on stderr)              | NORA restored the backup automatically. Inspect the failing phase's stderr in `/var/log/nora/` and check `/var/lib/nora/upgrades/<timestamp>/MANIFEST.txt` for the SHA/ref that was active before the upgrade. | Re-run `sudo nora upgrade --ref <known-good-sha>` to land on the previous version. |
+| `nora upgrade` failed mid-flight (exit 1 with `phase=<name>` on stderr)              | A phase failed and NORA tried to return to the previous version. | If the message ends with `rolled back to <sha>`, fix the reported cause and retry. If it says `rollback INCOMPLETE`, finish the listed steps by hand; the pre-upgrade SHA is in `/var/lib/nora/upgrades/<timestamp>/MANIFEST.txt`. |
 | `CatalogVerificationError: missing signing key (NORA_OID_CATALOG_SIGNING_KEY is empty)` | `.env` not loaded, or key variable is empty                                | Confirm `/etc/nora/nora.env` contains the line; reload systemd: `systemctl daemon-reload && systemctl restart nora-mcp` |
 | `CatalogVerificationError: ... HMAC-SHA256 signature mismatch`                        | Key changed; catalog not re-signed, OR catalog was tampered                | Re-sign: `sudo -u nora -E .venv/bin/python scripts/sign_catalog.py`. If `git diff data/oid-catalogs/` shows unexpected changes, the file was modified — restore from a known-good source. |
 | `CatalogVerificationError: ... missing required OID(s): modulationMode, ...`         | Catalog file is the wrong shape (e.g. empty, or from a different vendor) | Re-run `sign_catalog.py`; if the script does not regenerate the file, the upstream OID_CATALOG_V1 in the script was edited — pull a fresh `scripts/sign_catalog.py` from the repo. |

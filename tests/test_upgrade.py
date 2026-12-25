@@ -30,7 +30,6 @@ import pytest
 
 from nora.upgrade import (
     PHASE_CHECKOUT,
-    PHASE_FETCH,
     PHASE_RESTART,
     PHASE_SIGN_CATALOG,
     PHASE_SMOKE,
@@ -423,12 +422,13 @@ def _build_installed_prefix(tmp_path: Path) -> Path:
 
 
 def test_run_upgrade_calls_phases_in_order(tmp_path: Path) -> None:
-    """The phase sequence is git fetch → git checkout → uv sync → sign → restart → smoke."""
+    """The phase sequence is git checkout → uv sync → sign → restart → smoke."""
     prefix = _build_installed_prefix(tmp_path)
     runner = MagicMock(
         side_effect=[
             _ok_completed(["git", "rev-parse", "HEAD"], stdout="old_sha\n"),
-            _ok_completed(["git", "fetch", "origin"]),
+            _ok_completed(["git", "branch", "--show-current"]),
+            _ok_completed(["git", "checkout", "HEAD", "--", "<generated>"]),
             _ok_completed(["git", "checkout", "new_sha"]),
             _ok_completed(["uv", "sync"]),
             # sign_catalog per catalog.
@@ -461,7 +461,6 @@ def test_run_upgrade_calls_phases_in_order(tmp_path: Path) -> None:
     assert argvs[0][:2] == ["git", "rev-parse"], (
         f"first call must capture starting SHA; got {argvs[0]!r}"
     )
-    assert any(c[:2] == ["git", "fetch"] for c in argvs), f"git fetch must run; argvs={argvs!r}"
     assert any(c[:2] == ["git", "checkout"] for c in argvs), (
         f"git checkout must run; argvs={argvs!r}"
     )
@@ -478,7 +477,6 @@ def test_run_upgrade_calls_phases_in_order(tmp_path: Path) -> None:
 
     assert isinstance(result, UpgradeResult)
     assert result.phases_completed == [
-        PHASE_FETCH,
         PHASE_CHECKOUT,
         PHASE_UV_SYNC,
         PHASE_SIGN_CATALOG,
@@ -548,7 +546,8 @@ def test_run_upgrade_no_restart_skips_systemctl(tmp_path: Path) -> None:
     runner = MagicMock(
         side_effect=[
             _ok_completed(["git", "rev-parse", "HEAD"], stdout="old_sha\n"),
-            _ok_completed(["git", "fetch", "origin"]),
+            _ok_completed(["git", "branch", "--show-current"]),
+            _ok_completed(["git", "checkout", "HEAD", "--", "<generated>"]),
             _ok_completed(["git", "checkout", "new_sha"]),
             _ok_completed(["uv", "sync"]),
             _ok_completed(["<sign-catalog>"]),
@@ -587,6 +586,7 @@ def test_run_upgrade_dry_run_does_not_call_subprocess_for_mutating_phases(
     runner = MagicMock(
         side_effect=[
             _ok_completed(["git", "rev-parse", "HEAD"], stdout="old_sha\n"),
+            _ok_completed(["git", "branch", "--show-current"]),
         ]
     )
 
@@ -600,13 +600,12 @@ def test_run_upgrade_dry_run_does_not_call_subprocess_for_mutating_phases(
     )
 
     argvs = [call.args[0] for call in runner.call_args_list]
-    # Only the pre-flight git rev-parse ran.
-    assert argvs == [["git", "rev-parse", "HEAD"]], (
+    # Only read-only git commands ran.
+    assert argvs == [["git", "rev-parse", "HEAD"], ["git", "branch", "--show-current"]], (
         f"dry-run must NOT call any mutating subprocess; argvs={argvs!r}"
     )
     # Result still records every phase so the operator can audit.
     assert result.phases_completed == [
-        PHASE_FETCH,
         PHASE_CHECKOUT,
         PHASE_UV_SYNC,
         PHASE_SIGN_CATALOG,
@@ -616,7 +615,7 @@ def test_run_upgrade_dry_run_does_not_call_subprocess_for_mutating_phases(
     # DRY-RUN markers hit stderr.
     captured = capsys.readouterr()
     assert "[DRY-RUN]" in captured.err
-    assert "git fetch" in captured.err
+    assert "git checkout" in captured.err
 
 
 # ---------------------------------------------------------------------------
@@ -762,7 +761,7 @@ def test_nora_upgrade_dispatches_to_upgrade_module(
                 noop=False, current_sha="old", target_sha=kwargs.get("target_sha", "new")
             ),
             backup_path=kwargs.get("backup_path"),
-            phases_completed=[PHASE_FETCH, PHASE_SMOKE],
+            phases_completed=[PHASE_CHECKOUT, PHASE_SMOKE],
             final_sha=kwargs.get("target_sha", "new"),
             smoke_report={"summary": {"ok": 1, "warn": 0, "fail": 0}},
         )
@@ -924,7 +923,7 @@ def test_nora_upgrade_json_output_emits_valid_json(
         return UpgradeResult(
             preflight=PreFlightResult(noop=False, current_sha="a", target_sha="v0.3.8"),
             backup_path=kwargs.get("backup_path"),
-            phases_completed=[PHASE_FETCH, PHASE_SMOKE],
+            phases_completed=[PHASE_CHECKOUT, PHASE_SMOKE],
             final_sha="v0.3.8",
             smoke_report={"summary": {"ok": 1, "warn": 0, "fail": 0}},
         )

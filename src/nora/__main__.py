@@ -178,7 +178,7 @@ def _build_dispatch_parser() -> argparse.ArgumentParser:
     upgrade_parser.add_argument(
         "--no-restart",
         action="store_true",
-        help="Don't restart nora-mcp after upgrade (useful for offline validation).",
+        help="Never restart nora-mcp, not even after a rollback (offline validation).",
     )
     upgrade_parser.add_argument(
         "--json",
@@ -404,13 +404,18 @@ def _dispatch_upgrade(args: argparse.Namespace) -> int:
     backup_path: Path | None = None
     if not args.no_backup:
         timestamp = upgrade_mod._utc_timestamp()  # noqa: SLF001 — internal helper
-        backup_path = upgrade_mod.create_backup(
-            prefix=Path(args.prefix),
-            config_dir=Path(args.config_dir),
-            state_dir=Path(args.state_dir),
-            timestamp=timestamp,
-            dry_run=args.dry_run,
-        )
+        try:
+            backup_path = upgrade_mod.create_backup(
+                prefix=Path(args.prefix),
+                config_dir=Path(args.config_dir),
+                state_dir=Path(args.state_dir),
+                timestamp=timestamp,
+                backup_root=Path(args.state_dir) / "upgrades",
+                dry_run=args.dry_run,
+            )
+        except upgrade_mod.BackupError as exc:
+            sys.stderr.write(f"nora: backup failed: {exc}\n")
+            return 1
         sys.stderr.write(f"backup: {backup_path}\n")
 
     try:
@@ -428,12 +433,6 @@ def _dispatch_upgrade(args: argparse.Namespace) -> int:
     except upgrade_mod.UpgradeFailed as exc:
         backup_note = f" backup={exc.backup_path}" if exc.backup_path else ""
         sys.stderr.write(f"nora: upgrade failed at phase={exc.phase}{backup_note}: {exc}\n")
-        return 1
-    except upgrade_mod.BackupError as exc:
-        sys.stderr.write(f"nora: backup failed: {exc}\n")
-        return 1
-    except upgrade_mod.PreFlightError as exc:
-        sys.stderr.write(f"nora: preflight failed: {exc}\n")
         return 1
 
     if args.json:

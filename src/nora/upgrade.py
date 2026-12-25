@@ -1,7 +1,7 @@
 """`nora upgrade` engine — issue #60 / PR-2 of #60 umbrella (RFC #60).
 
 Automates the operator-facing upgrade procedure documented in
-``OPERATIONS.md`` § Update procedure. Mirrors the six phases the
+``OPERATIONS.md`` § Update procedure. Mirrors the phases the
 shell procedure does by hand, plus a pre-flight backup and a
 post-upgrade smoke test, so a wedged ``nora upgrade`` is recoverable
 via automatic rollback.
@@ -67,12 +67,19 @@ Runner = Callable[..., subprocess.CompletedProcess[str]]
 # the audit log for these strings.
 PHASE_PREFLIGHT: Final[str] = "preflight"
 PHASE_BACKUP: Final[str] = "backup"
-PHASE_FETCH: Final[str] = "git_fetch"
 PHASE_CHECKOUT: Final[str] = "git_checkout"
 PHASE_UV_SYNC: Final[str] = "uv_sync"
 PHASE_SIGN_CATALOG: Final[str] = "sign_catalog"
 PHASE_RESTART: Final[str] = "systemctl_restart"
 PHASE_SMOKE: Final[str] = "verify_install_smoke"
+
+# Tracked files that a working install rewrites: catalogs are signed with
+# the local key, and older releases ran a plain `uv sync`, which can
+# rewrite the lock. Both are regenerated, so they must not block a checkout.
+GENERATED_PATHS: Final[tuple[str, ...]] = ("data/oid-catalogs", "uv.lock")
+
+UV_SYNC: Final[list[str]] = ["uv", "sync", "--frozen"]
+RESTART: Final[list[str]] = ["systemctl", "restart", "nora-mcp"]
 
 # Default paths that mirror ``scripts/install.sh`` so a
 # ``sudo nora upgrade`` with no flags Just Works on a stock install.
@@ -123,8 +130,8 @@ class UpgradeFailed(UpgradeError):
 
     Carries the failing phase name so the audit log can attribute the
     failure, and the backup path so the operator can inspect what was
-    restored. ``backup_path`` is ``None`` when ``--no-backup`` was set
-    (no rollback was attempted in that case).
+    restored. ``backup_path`` is ``None`` when ``--no-backup`` was set;
+    code and dependencies are rolled back anyway.
     """
 
     def __init__(self, phase: str, backup_path: Path | None, message: str) -> None:
@@ -234,18 +241,21 @@ def _run_or_raise(
     ``subprocess.run`` with ``check=True`` already raises
     ``CalledProcessError`` on non-zero exit; callers translate that
     into a typed ``UpgradeError`` subclass so the dispatcher can react
-    cleanly.
+    cleanly. A program that cannot be started (for example ``uv`` missing
+    from root's ``PATH``) is reported the same way, with exit code 127.
     """
     logger.debug("running: %s (cwd=%s)", args, cwd)
-    completed = runner(
-        args,
-        check=True,
-        capture_output=True,
-        text=True,
-        cwd=str(cwd) if cwd is not None else None,
-        env=env,
-    )
-    return completed
+    try:
+        return runner(
+            args,
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=str(cwd) if cwd is not None else None,
+            env=env,
+        )
+    except OSError as exc:
+        raise subprocess.CalledProcessError(127, args, stderr=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -259,9 +269,14 @@ def preflight(
     ref: str,
     runner: Runner = subprocess.run,
 ) -> PreFlightResult:
-    """Resolve the target SHA from ``ref`` and compare with current HEAD.
+    """Fetch ``origin``, resolve ``ref`` and compare it with current HEAD.
 
-    Runs two ``git rev-parse`` invocations inside ``<prefix>``:
+    The fetch comes first: without it ``origin/main`` is whatever the last
+    fetch saw, and a new release looks like "already at target". It only
+    updates remote-tracking refs, so ``--check-only`` and ``--dry-run``
+    run it too.
+
+    Then runs two ``git rev-parse`` invocations inside ``<prefix>``:
 
     * ``git rev-parse --verify <ref>^{commit}`` — resolves the ref to a
       full SHA. A non-zero exit (ambiguous, missing, etc.) raises
@@ -279,6 +294,14 @@ def preflight(
         raise PreFlightError(
             f"preflight: prefix does not exist or is not a directory: {prefix_path}"
         )
+
+    fetch_args = ["git", "fetch", "origin"]
+    try:
+        _run_or_raise(runner, fetch_args, cwd=prefix_path)
+    except subprocess.CalledProcessError as exc:
+        raise PreFlightError(
+            f"preflight: cannot fetch origin — {_format_failure(fetch_args, exc)}"
+        ) from exc
 
     # Resolve the target ref to a full SHA. `^{commit}` dereferences
     # tags and branches; without it, `git rev-parse --verify v0.3.8`
@@ -531,12 +554,14 @@ def restore_backup(
             if not backup_src.exists():
                 logger.warning("restore: backup entry missing, skipping: %s", backup_src)
                 continue
-            # Ensure parent of the live target exists.
-            parent_mkdir_args = ["install", "-d", str(src.parent)]
-            try:
-                _run_or_raise(runner, parent_mkdir_args)
-            except subprocess.CalledProcessError as exc:
-                raise BackupError(_format_failure(parent_mkdir_args, exc)) from exc
+            # Only create a missing parent: GNU `install -d` resets the
+            # mode of a directory that already exists (/etc/nora is 0750).
+            if not src.parent.is_dir():
+                parent_mkdir_args = ["install", "-d", str(src.parent)]
+                try:
+                    _run_or_raise(runner, parent_mkdir_args)
+                except subprocess.CalledProcessError as exc:
+                    raise BackupError(_format_failure(parent_mkdir_args, exc)) from exc
             # Remove the live target before copy so a stale file
             # does not survive the rollback.
             if src.is_dir() and not src.is_symlink():
@@ -551,48 +576,21 @@ def restore_backup(
 # ---------------------------------------------------------------------------
 
 
-def _phase_name_from_args(args: list[str]) -> str:
-    """Map an argv list back to a phase name for ``UpgradeFailed``.
+def _describe(exc: BaseException) -> str:
+    """One-line reason for a failure, including the command's stderr."""
+    if isinstance(exc, subprocess.CalledProcessError):
+        return _format_failure(exc.cmd, exc)
+    return str(exc) or type(exc).__name__
 
-    Used when the failure surfaces mid-loop and we need a stable
-    identifier to attribute the failure to. Falls back to the
-    first argv element when no known mapping exists.
+
+def _checkout(runner: Runner, prefix: Path, ref: str) -> None:
+    """Check out ``ref``, discarding changes to generated files only.
+
+    Any other local edit still makes git refuse, so operator changes are
+    never overwritten.
     """
-    if not args:
-        return "unknown"
-    head = args[0]
-    if head == "git":
-        if "fetch" in args:
-            return PHASE_FETCH
-        if "checkout" in args:
-            return PHASE_CHECKOUT
-        return "git"
-    if head == "uv":
-        return PHASE_UV_SYNC
-    if args[-1].endswith("sign_catalog.py") or "sign_catalog" in args:
-        return PHASE_SIGN_CATALOG
-    if head == "systemctl":
-        return PHASE_RESTART
-    if head == "bash" or "verify-install.sh" in args or head.endswith("verify-install.sh"):
-        return PHASE_SMOKE
-    return head
-
-
-def _phase_runner(
-    runner: Runner,
-    args: list[str],
-    *,
-    cwd: Path | None = None,
-) -> None:
-    """Run a phase subprocess; raise with formatted message on failure."""
-    try:
-        _run_or_raise(runner, args, cwd=cwd)
-    except subprocess.CalledProcessError as exc:
-        raise UpgradeFailed(
-            phase=_phase_name_from_args(args),
-            backup_path=None,
-            message=_format_failure(args, exc),
-        ) from exc
+    _run_or_raise(runner, ["git", "checkout", "HEAD", "--", *GENERATED_PATHS], cwd=prefix)
+    _run_or_raise(runner, ["git", "checkout", ref], cwd=prefix)
 
 
 def _source_env_file(config_dir: Path) -> dict[str, str]:
@@ -629,14 +627,16 @@ def _source_env_file(config_dir: Path) -> dict[str, str]:
 def _iter_catalog_files(prefix: Path) -> list[Path]:
     """Return catalog files under ``<prefix>/data/oid-catalogs/`` for re-signing.
 
-    Mirrors ``install.sh::phase_catalog``: every ``*.json`` under the
-    tree. The per-file ``--vendor / --model / --firmware`` are
-    derived from the path components (``vendor/model/firmware.json``).
+    Every ``*.json`` under the tree except ``sources/``, which holds the
+    signer's unsigned inputs. The per-file ``--vendor / --model /
+    --firmware`` are derived from the path components
+    (``vendor/model/firmware.json``).
     """
     catalogs_root = Path(prefix) / "data" / "oid-catalogs"
     if not catalogs_root.is_dir():
         return []
-    return sorted(catalogs_root.rglob("*.json"))
+    sources_root = catalogs_root / "sources"
+    return sorted(p for p in catalogs_root.rglob("*.json") if sources_root not in p.parents)
 
 
 def _re_sign_catalog(
@@ -651,7 +651,8 @@ def _re_sign_catalog(
     Closes #32: without ``--vendor / --model / --firmware``,
     ``sign_catalog.py`` defaults to ``cambium/pmp450i/15.2.1`` and
     every iteration re-signs the SAME file, leaving sibling firmware
-    catalogs unsigned.
+    catalogs unsigned. ``env`` carries the signing key, which must never
+    appear in argv.
     """
     firmware = catalog.stem
     model = catalog.parent.name
@@ -668,7 +669,67 @@ def _re_sign_catalog(
         "--output-root",
         str(Path(prefix) / "data" / "oid-catalogs"),
     ]
-    _phase_runner(runner, sign_args, cwd=Path(prefix))
+    # An empty env would also hide a key exported by the operator.
+    _run_or_raise(runner, sign_args, cwd=Path(prefix), env=env or None)
+
+
+def _sign_catalogs(runner: Runner, *, prefix: Path, env: dict[str, str]) -> None:
+    for catalog in _iter_catalog_files(prefix):
+        _re_sign_catalog(runner, prefix=prefix, catalog=catalog, env=env)
+
+
+def _roll_back(
+    runner: Runner,
+    *,
+    prefix: Path,
+    config_dir: Path,
+    starting_ref: str,
+    backup_path: Path | None,
+    sign_env: dict[str, str],
+    restart: bool,
+) -> list[str]:
+    """Return the install to ``starting_ref``; report what could not be done.
+
+    Every step runs even if an earlier one failed, because a partial
+    rollback is better than none. Without a backup the old catalogs are
+    signed again instead of restored.
+    """
+
+    def restore_data() -> None:
+        if backup_path is None:
+            _sign_catalogs(runner, prefix=prefix, env=sign_env)
+        else:
+            restore_backup(
+                backup_path=backup_path, prefix=prefix, config_dir=config_dir, runner=runner
+            )
+
+    steps: list[tuple[str, Callable[[], object]]] = [
+        ("code", lambda: _checkout(runner, prefix, starting_ref)),
+        ("dependencies", lambda: _run_or_raise(runner, UV_SYNC, cwd=prefix)),
+        ("configuration and catalogs", restore_data),
+    ]
+    if restart:
+        steps.append(("restart", lambda: _run_or_raise(runner, RESTART)))
+
+    problems: list[str] = []
+    for name, step in steps:
+        try:
+            step()
+        except (UpgradeError, OSError, subprocess.CalledProcessError) as exc:
+            logger.error("rollback: %s failed: %s", name, _describe(exc))
+            problems.append(f"{name}: {_describe(exc)}")
+    return problems
+
+
+def _failing_checks(stdout: str) -> str:
+    """Name the checks that did not pass, or ``""`` if there is no report."""
+    try:
+        checks = json.loads(stdout)["checks"]
+        return "; ".join(
+            f"{c['name']}={c['status']} ({c['detail']})" for c in checks if c["status"] != "ok"
+        )
+    except (ValueError, TypeError, KeyError):
+        return ""
 
 
 def _smoke_runner(
@@ -711,13 +772,19 @@ def _smoke_runner(
         verify_args.append("--check-http")
     try:
         completed = smoke_runner(verify_args, check=False, capture_output=True, text=True)
-    except subprocess.CalledProcessError as exc:
+    except (OSError, subprocess.CalledProcessError) as exc:
         raise SmokeFailed(
             report={},
-            message=f"smoke: verify-install.sh did not run — {_format_failure(verify_args, exc)}",
+            message=f"smoke: verify-install.sh did not run — {_describe(exc)}",
         ) from exc
 
     if completed.returncode != 0:
+        failing = _failing_checks(completed.stdout)
+        if failing:
+            raise SmokeFailed(
+                report=json.loads(completed.stdout),
+                message=f"smoke: verify-install.sh reported {failing}",
+            )
         stderr_tail = (completed.stderr or "").strip().splitlines()
         stderr_summary = stderr_tail[-1] if stderr_tail else "no stderr"
         raise SmokeFailed(
@@ -775,20 +842,20 @@ def run_upgrade(
 ) -> UpgradeResult:
     """Execute the upgrade phases in order with rollback on failure.
 
-    Phases (D2/D3 contract):
+    ``preflight`` has already fetched ``target_sha``. Phases (D2/D3
+    contract):
 
-    1. ``git fetch origin`` (still on the old HEAD)
-    2. ``git checkout <target-sha>`` (detached HEAD)
-    3. ``uv sync`` to refresh dependencies
-    4. Re-sign every catalog under ``<prefix>/data/oid-catalogs/``
-    5. ``systemctl restart nora-mcp`` (skipped when ``restart=False``)
-    6. ``scripts/verify-install.sh --json --strict`` (smoke test)
+    1. ``git checkout <target-sha>`` (detached HEAD)
+    2. ``uv sync --frozen`` to install the locked dependencies
+    3. Re-sign every catalog under ``<prefix>/data/oid-catalogs/``
+    4. ``systemctl restart nora-mcp`` (skipped when ``restart=False``)
+    5. ``scripts/verify-install.sh --json --strict`` (smoke test)
 
-    On ANY phase failure: restore the backup (if provided), restart
-    ``nora-mcp`` best-effort, and raise ``UpgradeFailed`` carrying
-    the failing phase name + backup path. The ``backup_path`` on
-    the raised exception is the one passed in (so it stays stable
-    for the audit log), even when the restore itself fails.
+    On ANY failure, Ctrl-C included, ``_roll_back`` returns the code, the
+    dependencies, the configuration and the catalogs to the starting
+    version and restarts ``nora-mcp`` unless ``restart=False``. Then
+    ``UpgradeFailed`` is raised with the failing phase, the backup path
+    and whether the rollback was complete.
     """
     prefix_path = Path(prefix)
     phases_completed: list[str] = []
@@ -806,49 +873,30 @@ def run_upgrade(
             message=_format_failure(["git", "rev-parse", "HEAD"], exc),
         ) from exc
 
+    # Return to the branch, if there was one: `install.sh` updates with
+    # `git pull`, which needs it.
+    try:
+        branch = _run_or_raise(runner, ["git", "branch", "--show-current"], cwd=prefix_path)
+        starting_ref = branch.stdout.strip() or starting_sha or ""
+    except subprocess.CalledProcessError:
+        starting_ref = starting_sha or ""
+
     # Build the env for the sign phase once. It mirrors what
     # ``install.sh::phase_catalog`` does with ``set -a; . file; set +a``.
     sign_env = _source_env_file(config_dir)
-
-    def _finalise_on_failure(phase: str, exc: Exception) -> None:
-        """Rollback + best-effort restart, then raise ``UpgradeFailed``."""
-        if backup_path is not None and not dry_run:
-            try:
-                restore_backup(
-                    backup_path=backup_path,
-                    prefix=prefix_path,
-                    config_dir=config_dir,
-                    runner=runner,
-                )
-            except BackupError as restore_exc:
-                logger.error("rollback: restore failed: %s", restore_exc)
-        # Best-effort restart: even if rollback failed, an old
-        # running daemon might still hold the upgrade's new state in
-        # memory. Restarting brings it back to the rolled-back
-        # filesystem state.
-        if not dry_run:
-            try:
-                _run_or_raise(runner, ["systemctl", "restart", "nora-mcp"])
-            except subprocess.CalledProcessError as restart_exc:
-                logger.error(
-                    "rollback: systemctl restart failed: %s",
-                    _format_failure(["systemctl", "restart", "nora-mcp"], restart_exc),
-                )
-        raise UpgradeFailed(phase=phase, backup_path=backup_path, message=str(exc)) from exc
 
     if dry_run:
         # Dry-run: short-circuit every mutating phase BEFORE its
         # subprocess call. We still record every phase so the result
         # is auditable.
         catalog_count = len(_iter_catalog_files(prefix_path))
-        sys.stderr.write("[DRY-RUN] would run: git fetch origin\n")
         sys.stderr.write(f"[DRY-RUN] would run: git checkout {target_sha}\n")
-        sys.stderr.write("[DRY-RUN] would run: uv sync\n")
+        sys.stderr.write("[DRY-RUN] would run: uv sync --frozen\n")
         sys.stderr.write(f"[DRY-RUN] would re-sign {catalog_count} catalog(s)\n")
         if restart:
             sys.stderr.write("[DRY-RUN] would run: systemctl restart nora-mcp\n")
         sys.stderr.write("[DRY-RUN] would run: scripts/verify-install.sh --json --strict\n")
-        phases_completed.extend([PHASE_FETCH, PHASE_CHECKOUT, PHASE_UV_SYNC, PHASE_SIGN_CATALOG])
+        phases_completed.extend([PHASE_CHECKOUT, PHASE_UV_SYNC, PHASE_SIGN_CATALOG])
         if restart:
             phases_completed.append(PHASE_RESTART)
         phases_completed.append(PHASE_SMOKE)
@@ -864,50 +912,26 @@ def run_upgrade(
             smoke_report=None,
         )
 
-    # Phase 1: git fetch origin.
+    phase = PHASE_CHECKOUT
     try:
-        _phase_runner(runner, ["git", "fetch", "origin"], cwd=prefix_path)
-    except UpgradeFailed as exc:
-        _finalise_on_failure(PHASE_FETCH, exc)
-    phases_completed.append(PHASE_FETCH)
+        _checkout(runner, prefix_path, target_sha)
+        phases_completed.append(phase)
 
-    # Phase 2: git checkout <target-sha>.
-    try:
-        _phase_runner(runner, ["git", "checkout", target_sha], cwd=prefix_path)
-    except UpgradeFailed as exc:
-        _finalise_on_failure(PHASE_CHECKOUT, exc)
-    phases_completed.append(PHASE_CHECKOUT)
+        phase = PHASE_UV_SYNC
+        _run_or_raise(runner, UV_SYNC, cwd=prefix_path)
+        phases_completed.append(phase)
 
-    # Phase 3: uv sync.
-    try:
-        _phase_runner(runner, ["uv", "sync"], cwd=prefix_path)
-    except UpgradeFailed as exc:
-        _finalise_on_failure(PHASE_UV_SYNC, exc)
-    phases_completed.append(PHASE_UV_SYNC)
+        phase = PHASE_SIGN_CATALOG
+        _sign_catalogs(runner, prefix=prefix_path, env=sign_env)
+        phases_completed.append(phase)
 
-    # Phase 4: re-sign every catalog.
-    try:
-        catalogs = _iter_catalog_files(prefix_path)
-        for catalog in catalogs:
-            _re_sign_catalog(runner, prefix=prefix_path, catalog=catalog, env=sign_env)
-    except UpgradeFailed as exc:
-        _finalise_on_failure(PHASE_SIGN_CATALOG, exc)
-    phases_completed.append(PHASE_SIGN_CATALOG)
+        if restart:
+            phase = PHASE_RESTART
+            _run_or_raise(runner, RESTART)
+            phases_completed.append(phase)
 
-    # Phase 5: restart nora-mcp. Restart failure does NOT trigger
-    # rollback — the new code is on disk; an operator can
-    # ``systemctl restart nora-mcp`` by hand. The dispatcher will
-    # still surface the non-zero exit through the exception chain.
-    if restart:
-        try:
-            _phase_runner(runner, ["systemctl", "restart", "nora-mcp"])
-        except UpgradeFailed as exc:
-            _finalise_on_failure(PHASE_RESTART, exc)
-        phases_completed.append(PHASE_RESTART)
-
-    # Phase 6: smoke test (always runs even when restart was skipped,
-    # so an offline-validation workflow still gets a report).
-    try:
+        # Runs even without a restart, so offline validation gets a report.
+        phase = PHASE_SMOKE
         smoke_report = _smoke_runner(
             smoke_runner,
             prefix=prefix_path,
@@ -918,9 +942,25 @@ def run_upgrade(
             skip_systemd=not restart,
             check_http=False,
         )
-    except SmokeFailed as exc:
-        _finalise_on_failure(PHASE_SMOKE, exc)
-    phases_completed.append(PHASE_SMOKE)
+        phases_completed.append(phase)
+    except (Exception, KeyboardInterrupt) as exc:
+        problems = _roll_back(
+            runner,
+            prefix=prefix_path,
+            config_dir=config_dir,
+            starting_ref=starting_ref,
+            backup_path=backup_path,
+            sign_env=sign_env,
+            restart=restart,
+        )
+        outcome = (
+            f"rollback INCOMPLETE, fix by hand: {'; '.join(problems)}"
+            if problems
+            else f"rolled back to {starting_sha}"
+        )
+        raise UpgradeFailed(
+            phase=phase, backup_path=backup_path, message=f"{_describe(exc)}; {outcome}"
+        ) from exc
 
     return UpgradeResult(
         preflight=PreFlightResult(
