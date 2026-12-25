@@ -27,6 +27,7 @@ from pydantic import ValidationError
 
 from nora.drivers.exceptions import (
     DriverError,
+    NetworkUnreachableError,
     SpectrumHttpFetchError,
     SpectrumXmlParseError,
 )
@@ -607,7 +608,9 @@ def test_spectrum_http_errors_inherit_driver_error() -> None:
 class _FakeSnmpClient:
     """Minimal stand-in for the writable SNMP client used in ``fetch_spectrum``.
 
-    Only ``get_oid`` matters for ``_read_band_range_after_sweep``. The
+    Behaves like a real agent for ``radioFrequencyBand``: the OID is a
+    table column, so the value is only reachable at ``<column>.<index>``
+    and a GET on the bare column has no instance to return. The
     ``raise_on`` parameter lets each test pin a specific failure mode
     without coupling to any real Cambium client machinery.
     """
@@ -618,10 +621,13 @@ class _FakeSnmpClient:
         self.calls: list[str] = []
 
     def get_oid(self, oid: str) -> object:
-        self.calls.append(oid)
+        raise NetworkUnreachableError(f"no such instance: {oid}")
+
+    def walk(self, base_oid: str) -> list[tuple[str, object]]:
+        self.calls.append(base_oid)
         if self._raise_on is not None:
             raise self._raise_on
-        return self._return_value
+        return [(f"{base_oid}.1", self._return_value)]
 
     def close(self) -> None:
         return None

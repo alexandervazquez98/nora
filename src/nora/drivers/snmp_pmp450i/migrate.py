@@ -57,8 +57,13 @@ from nora.drivers.exceptions import (
     CommunityValidationFailed,
     NetworkUnreachableError,
     SnmpTimeoutError,
+    TargetFrequencyOutOfBand,
 )
-from nora.drivers.snmp_pmp450i.band_plan import _is_band_crossing
+from nora.drivers.snmp_pmp450i.band_plan import (
+    _is_band_crossing,
+    allowed_target_range,
+    read_radio_band_enum,
+)
 from nora.drivers.snmp_pmp450i.subscribers import (
     fetch_sm_table,
 )
@@ -762,6 +767,58 @@ def _band_crossing_from_prior(
     return _is_band_crossing(prior_mhz, target_mhz)
 
 
+def _reject_out_of_band_target(
+    *,
+    driver: Any,
+    device: Any,
+    device_id: str,
+    catalog: "OidCatalog",
+    target_frequency_mhz: float,
+) -> None:
+    """Raise :class:`TargetFrequencyOutOfBand` when the radio cannot tune the target.
+
+    Reads the configured band and the current carrier over a read-only
+    session. Each read is best-effort: either one is enough to identify
+    the radio. When both fail the check is skipped with a warning.
+    """
+    band_enum: str | int | None = None
+    carrier_mhz: float | None = None
+    client = driver._client_factory(device)  # noqa: SLF001 — internal API
+    try:
+        band_oid = catalog.oids.get("radioFrequencyBand")
+        if band_oid:
+            try:
+                band_enum = read_radio_band_enum(client, band_oid)
+            except Exception as exc:  # noqa: BLE001 — the carrier can still identify it
+                logger.warning("migrate: radioFrequencyBand read failed. error=%r", exc)
+        carrier_oid = catalog.oids.get("migratePriorCarrierFrequency")
+        if carrier_oid:
+            try:
+                # 0 is not a real carrier: treat it as unknown.
+                carrier_mhz = float(client.get_oid(carrier_oid)) / 1000.0 or None
+            except Exception as exc:  # noqa: BLE001 — the band can still identify it
+                logger.warning("migrate: carrier read failed. error=%r", exc)
+    finally:
+        try:
+            client.close()
+        except Exception:  # pragma: no cover - close is best-effort
+            pass
+
+    if band_enum is None and carrier_mhz is None:
+        logger.warning(
+            "migrate: device=%s reported neither band nor carrier; target band not checked.",
+            device_id,
+        )
+        return
+    allowed = allowed_target_range(
+        band_enum=band_enum, carrier_mhz=carrier_mhz, target_mhz=target_frequency_mhz
+    )
+    if allowed is not None:
+        raise TargetFrequencyOutOfBand(
+            device_id=device_id, target_frequency_mhz=target_frequency_mhz, allowed=allowed
+        )
+
+
 def migrate_subscriber(
     *,
     category: str,
@@ -909,6 +966,8 @@ def fetch_migrate(
             rides on the ``.report`` attribute so the orchestrator
             can ask the operator to confirm / supply a different
             community BEFORE the HITL token is spent.
+        TargetFrequencyOutOfBand: the radio's hardware cannot use the
+            target. Raised before the pre-flight and the HITL gate.
         DeviceNotFoundError: unknown ``device_id``.
         CatalogNotFoundError: no catalog for the device's
             ``(vendor, model, firmware)`` triple.
@@ -920,6 +979,15 @@ def fetch_migrate(
     device = driver._inventory.get(device_id)  # noqa: SLF001 — internal API
     catalog = driver._catalog_registry.resolve(  # noqa: SLF001 — internal API
         (device.vendor, device.model, device.firmware)
+    )
+
+    # Hardware limit first: no approval can make this target valid.
+    _reject_out_of_band_target(
+        driver=driver,
+        device=device,
+        device_id=device_id,
+        catalog=catalog,
+        target_frequency_mhz=target_frequency_mhz,
     )
 
     # 2. WU-A pre-flight community validation. We walk the SM-table
