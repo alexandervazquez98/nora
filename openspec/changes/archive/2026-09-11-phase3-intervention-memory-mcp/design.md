@@ -85,9 +85,9 @@ Estimated production LOC: **~530**.
 
 ```
 LLM (in Open WebUI / LM Studio)
-  └─ JSON-RPC → server.search_intervention_history(target_ip="10.53.12.4", limit=5)
+  └─ JSON-RPC → server.search_intervention_history(target_ip="192.0.2.12", limit=5)
        └─ @mcp.tool wrapper: settings, _ = get_runtime_state()
-            └─ tools.search_intervention_history(settings, target_ip="10.53.12.4", limit=5)
+            └─ tools.search_intervention_history(settings, target_ip="192.0.2.12", limit=5)
                  ├─ storage.read_records(settings)         # glob *.json, parse, skip on error
                  ├─ filter: target_ip exact match
                  ├─ sort: timestamp_unix DESC
@@ -102,7 +102,7 @@ LLM (in Open WebUI / LM Studio)
 
 ```
 LLM (Open WebUI) → webui.db tool entry → openwebui spawns Tools().<method>(**kwargs) in-process
-  └─ await Tools.search_intervention_history(target_ip="10.53.12.4", limit=5, __event_emitter__=...)
+  └─ await Tools.search_intervention_history(target_ip="192.0.2.12", limit=5, __event_emitter__=...)
        └─ tools.search_intervention_history(settings=..., ...)   # same source of truth
             ... (identical body to Scenario A from here) ...
   ← returns JSON string (webui.db convention)
@@ -240,7 +240,7 @@ Offenders are tuples `(relative_path, lineno, call_name)`; any nonzero offenders
 | R4 | keyword substring | `test_tools.py` | `test_search_keyword_substring_match` | filters text | returns the record |
 | R4 | sort DESC | `test_tools.py` | `test_results_sorted_by_timestamp_desc` | returns in load order | `[300,200,100]` |
 | R4 | limit clamps | `test_tools.py` | `test_limit_clamps_result_set` | returns all 5 | returns 2 |
-| R4 | free-text sanitized | `test_sanitize.py` | `test_free_text_fields_sanitized_in_search_output` | contains `10.53.12.4` | contains `RADIO_NODE_*` |
+| R4 | free-text sanitized | `test_sanitize.py` | `test_free_text_fields_sanitized_in_search_output` | contains `192.0.2.12` | contains `RADIO_NODE_*` |
 | R5 | empty → `NO_HISTORY_FOUND` | `test_tools.py` | `test_lifecycle_summary_no_history_returns_status_marker` | empty dict | exact dict match |
 | R5 | SUCCESS with all 6 fields | `test_tools.py` | `test_lifecycle_summary_success_returns_all_six_fields` | missing `stages_recorded` | full 6-field dict |
 | R5 | offline subscribers from latest PRE_DIAGNOSTIC | `test_tools.py` | `test_known_pre_existing_offline_subscribers_from_latest_pre_diagnostic` | picks earliest | picks latest |

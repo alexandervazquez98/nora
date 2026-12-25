@@ -62,7 +62,7 @@ class _AuthRejectedClient(_FakeSnmpClient):
 def _invoke(
     *,
     host: str = "192.0.2.10",
-    community: str = "MEXI2-BB-RW",
+    community: str = "example-community-rw",
     validate: bool = False,
     canned: _FakeSnmpClient | None = None,
     sanitizer: Any = None,
@@ -224,10 +224,10 @@ def test_register_device_payload_masks_credentials() -> None:
 
     payload = record.model_dump(mode="json")
     assert payload["community"] == "**********"
-    assert "MEXI2-BB-RW" not in payload["community"]
+    assert "example-community-rw" not in payload["community"]
     # The literal community string is nowhere in the serialised payload.
     serialised = str(payload)
-    assert "MEXI2-BB-RW" not in serialised
+    assert "example-community-rw" not in serialised
 
 
 # ---------------------------------------------------------------------------

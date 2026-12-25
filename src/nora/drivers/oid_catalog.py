@@ -72,7 +72,7 @@ _REQUIRED_OIDS_BY_VENDOR_MODEL: Final[dict[tuple[str, str], frozenset[str]]] = {
             # per-LUID ``whispLinkEntry`` subtree, and the ``.0``
             # instance does not exist on a physical PMP 450i AP
             # (verified against production firmware 25.0.1 on APs
-            # 10.53.7.4 / 10.53.8.2). The per-triple gate now
+            # 192.0.2.10 / 192.0.2.11). The per-triple gate now
             # requires only the sector-scalar seed ``eirp``. The
             # additional sector scalars (``activeTxPowerDbh``,
             # ``channelBandwidth``, ``frequency``, ``transmitPower``)

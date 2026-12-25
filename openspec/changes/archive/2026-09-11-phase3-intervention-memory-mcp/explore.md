@@ -12,13 +12,13 @@ Sanitizer()` (line 46). Boot sequence lives in `src/nora/__main__.py`
 and ends with `mcp.run(show_banner=False)`.
 
 **The openchat prototype is already deployed and tested** on the remote
-server `alex@10.53.1.22`. `deploy_v7_intervention_memory.py` and
+server `alex@192.0.2.13`. `deploy_v7_intervention_memory.py` and
 `deploy_v8_unbiased_pre_report.py` register the
 `intervention_memory_tool` (and a v2.7.0 `cambium_pmp450_tool`) into
 Open WebUI's `webui.db`. The `intervention_memory_tool` writes JSON
 files like `{ticket}_{ip}_{stage}_{timestamp}.json` to
 `/app/backend/data/interventions/` (or
-`/home/alex/openchat/data/interventions/` when the docker path is
+`/home/<user>/openchat/data/interventions/` when the docker path is
 absent). `mcp_network_example.py` is the user's reference for a separate
 SSE/STDIO MCP server, but the spec's intent is to expose this from
 NORA's existing `mcp` instance.
@@ -275,7 +275,7 @@ The orchestrator should bring these back to the user:
 2. **Path on production**: spec says
    `/app/backend/data/interventions/`. On `.22` is the docker
    `/app/backend/data/` path or the host
-   `/home/alex/openchat/data/` path actually mounted at runtime?
+   `/home/<user>/openchat/data/` path actually mounted at runtime?
    NORA's `nora_interventions_dir` default should match the
    production mount — but that is a real-infrastructure value that
    MUST NOT enter the repo. Confirm the env-var path the operator

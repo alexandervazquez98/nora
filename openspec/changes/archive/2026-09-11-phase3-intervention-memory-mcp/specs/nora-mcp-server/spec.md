@@ -55,9 +55,9 @@ R6 — no new bypass keys are added by this delta.
 
 #### ADDED Scenario: free-text fields in `search_intervention_history` output are sanitized
 
-- GIVEN a record whose `record_name` contains the literal `10.53.12.4`
+- GIVEN a record whose `record_name` contains the literal `192.0.2.12`
 - WHEN `search_intervention_history(target_ip=...)` is invoked via the MCP tool
-- THEN the returned list contains a dict whose `record_name` does NOT include `10.53.12.4`
+- THEN the returned list contains a dict whose `record_name` does NOT include `192.0.2.12`
 - AND it includes a `RADIO_NODE_*` alias
 
 #### ADDED Scenario: structured top-level fields bypass the sanitizer

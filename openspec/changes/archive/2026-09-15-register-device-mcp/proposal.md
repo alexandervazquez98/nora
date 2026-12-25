@@ -4,7 +4,7 @@
 
 ## Why
 
-Issue #42 blocks operators when an IPv4 literal is absent from `data/devices.yaml` — `Inventory.get()` raises `DeviceNotFoundError` and the orchestrator stops (see issue body: the `10.53.20.5` reproduction). Three underlying gaps:
+Issue #42 blocks operators when an IPv4 literal is absent from `data/devices.yaml` — `Inventory.get()` raises `DeviceNotFoundError` and the orchestrator stops (see issue body: the `192.0.2.14` reproduction). Three underlying gaps:
 
 1. **`DeviceResolver.build(...)` (#14) was never wired into the runtime** — the driver still routes every lookup through `Inventory.get()` (explore §2.2).
 2. **The "Device Abstraction" rule quoted in the issue is not in `netops_orchestrator.md`** — the closest rule is §1 Zero-Leakage & Privacy Contract; the orchestrator has no fallback clause for IPv4 misses (explore §4.1).
@@ -44,10 +44,10 @@ Issue #42 blocks operators when an IPv4 literal is absent from `data/devices.yam
 
 ## Success criteria
 
-- `register_device("10.53.20.5", "MEXI2-BB-RW")` returns a `DeviceRecord` when sysDescr GET succeeds.
+- `register_device("192.0.2.14", "example-community-rw")` returns a `DeviceRecord` when sysDescr GET succeeds.
 - `register_device` with `validate=True` raises `DeviceUnreachable` (or typed equivalent) on sysDescr miss; no row inserted.
 - `register_device` with `validate=False` inserts unconditionally.
-- Post-registration, the existing `snmp_get_ap_summary(device_id="10.53.20.5")` succeeds.
+- Post-registration, the existing `snmp_get_ap_summary(device_id="192.0.2.14")` succeeds.
 - Prompt clause present in `netops_orchestrator.md`, matches §1 Zero-Leakage tone.
 - HMAC verification still passes for all 3 PMP 450i baselines post re-sign.
 - `data/devices.yaml` is gitignored.
