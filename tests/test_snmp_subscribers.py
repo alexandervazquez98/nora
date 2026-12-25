@@ -655,11 +655,11 @@ def test_sm_detailed_diagnostics_typed_for_luid(
     per_luid = {name: oid[:-2] + f".{target_luid}" for name, oid in diag_oids.items()}
     canned = _FakeSnmpClient(
         values={
-            per_luid["smCinr"]: 22,
-            per_luid["smSnrH"]: 10,
-            per_luid["ssrLink"]: 6,
-            per_luid["smRetransmits"]: 12,
-            per_luid["smRxLevel"]: -65,
+            per_luid["smCinr"]: 28,
+            per_luid["smSnrH"]: 20,
+            per_luid["ssrLink"]: "2.0",
+            per_luid["smRetransmits"]: "41478",
+            per_luid["smRxLevel"]: "-71.9",
         }
     )
     driver = _build_driver(inventory=inv, registry=registry, canned=canned)
@@ -669,15 +669,41 @@ def test_sm_detailed_diagnostics_typed_for_luid(
     assert isinstance(diagnostics, SmDetailedDiagnostics)
     dumped = diagnostics.model_dump(mode="json")
     assert dumped["luid"] == target_luid
-    assert dumped["snr_v_db"] == 22
-    assert dumped["snr_h_db"] == 10
-    assert dumped["ssr_link_db"] == 6
-    assert dumped["rx_level_dbm"] == -65
-    assert dumped["retransmits"] == 12
+    assert dumped["snr_v_db"] == 28
+    assert dumped["snr_h_db"] == 20
+    assert dumped["ssr_link_db"] == 2.0
+    assert dumped["rx_level_dbm"] == -71.9
+    assert dumped["retransmits"] == 41478
     # ``jitter_ms`` / ``tx_level_dbm`` are gone in the OFDM model
     # (issue #54 RCA: FSK-only / engineering-only).
     assert "jitter_ms" not in dumped
     assert "tx_level_dbm" not in dumped
+
+
+def test_sm_detailed_diagnostics_warns_about_unreadable_values(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue #122: an unreadable value is ``None`` plus a warning; the rest survive."""
+    per_luid = {name: oid[:-2] + ".002" for name, oid in _sm_diagnostics_oids().items()}
+    canned = _FakeSnmpClient(
+        values={
+            per_luid["smCinr"]: 28,
+            per_luid["smSnrH"]: 20,
+            per_luid["ssrLink"]: 6,
+            per_luid["smRetransmits"]: 12,
+            per_luid["smRxLevel"]: "garbled",
+        }
+    )
+    driver = _build_driver(
+        inventory=_build_inventory(tmp_path),
+        registry=_build_catalog(firmware="15.2.1", include_sm_oids=True),
+        canned=canned,
+    )
+    diagnostics = driver.fetch_sm_detailed_diagnostics("ap-7400-01", luid="002")
+    assert diagnostics.rx_level_dbm is None
+    assert diagnostics.ssr_link_db == 6
+    unreadable = [r.getMessage() for r in caplog.records if "unreadable" in r.getMessage()]
+    assert unreadable == ["unreadable SNMP value for rx_level_dbm: 'garbled'"]
 
 
 # ---------------------------------------------------------------------------

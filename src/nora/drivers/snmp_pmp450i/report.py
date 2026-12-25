@@ -13,14 +13,17 @@ typed-error contract from Driver-R5.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
-from typing import Callable, Final
+from typing import Callable, Final, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 
 from nora.drivers.exceptions import NetworkUnreachableError
 from nora.drivers.inventory import Device
 from nora.drivers.oid_catalog import OidCatalog
+
+logger = logging.getLogger("nora.drivers.snmp_pmp450i.report")
 
 # Mapping from OID catalog public name -> ``RadioMetricsReport`` field
 # name + the per-field parser that converts the wire value into the
@@ -155,10 +158,10 @@ def _coerce_dbm_hundredths(raw: str | int, oid: str, host: str) -> float:
     return as_int / 100.0
 
 
-def _coerce_mhz_display(raw: str | int, oid: str, host: str) -> float:
-    """Convert a DisplayString MHz value to float.
+def _coerce_decimal(raw: str | int, oid: str, host: str) -> float:
+    """Convert a decimal DisplayString to float.
 
-    ``channelBandwidth`` returns ``"20.0"`` (MHz, fractional).
+    ``channelBandwidth`` returns ``"20.0"`` (MHz) and ``ssrLink`` ``"2.0"`` (dB).
     Tolerates bare integers (``"20"``) and decimal forms (``"20.0"``,
     ``"7.5"``).
     """
@@ -169,7 +172,7 @@ def _coerce_mhz_display(raw: str | int, oid: str, host: str) -> float:
         return float(text)
     except (TypeError, ValueError) as exc:
         raise NetworkUnreachableError(
-            f"{host}: non-parseable MHz DisplayString for {oid!r}: {raw!r}"
+            f"{host}: non-parseable decimal DisplayString for {oid!r}: {raw!r}"
         ) from exc
 
 
@@ -201,6 +204,31 @@ def _coerce_dbm_display(raw: str | int, oid: str, host: str) -> int:
         ) from exc
 
 
+def _coerce_khz_to_mhz(raw: str | int, oid: str, host: str) -> float:
+    """Convert ``radioFreqCarrier`` (kHz, e.g. ``5490000``) to MHz."""
+    return _coerce_int(raw, oid, host) / 1000
+
+
+_Number = TypeVar("_Number", int, float)
+
+
+def parse_or_none(
+    parser: Callable[[str | int, str, str], _Number], raw: str | int | None, field: str
+) -> _Number | None:
+    """Parse ``raw``; a value that cannot be read becomes ``None`` with a warning.
+
+    For reports that tolerate missing fields. ``None`` means the radio
+    sent nothing, which is not worth a warning here.
+    """
+    if raw is None:
+        return None
+    try:
+        return parser(raw, field, "")
+    except (NetworkUnreachableError, OverflowError):
+        logger.warning("unreadable SNMP value for %s: %.60r", field, raw)
+        return None
+
+
 # Per-field parser dispatch. Keeps ``fold`` flat (no nested branching)
 # and makes adding a new sector-scalar OID a one-line change. Each
 # parser takes ``(raw, oid, host)`` and returns the typed scalar for
@@ -208,7 +236,7 @@ def _coerce_dbm_display(raw: str | int, oid: str, host: str) -> int:
 _FIELD_PARSERS: Final[dict[str, Callable[[str | int, str, str], int | float]]] = {
     "eirp_dbm": _coerce_dbm_display,
     "active_tx_power_dbm": _coerce_dbm_hundredths,
-    "channel_bandwidth_mhz": _coerce_mhz_display,
+    "channel_bandwidth_mhz": _coerce_decimal,
     "carrier_frequency_khz": _coerce_int,
     "transmit_power_dbm": _coerce_dbm_display,
 }

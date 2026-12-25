@@ -271,9 +271,9 @@ def test_ap_summary_returns_typed_model(tmp_path: Path) -> None:
     canned = _FakeSnmpClient(
         {
             summary_dotted["apFirmwareVersion"]: "15.2.1",
-            "1.3.6.1.4.1.161.19.3.1.1.8.0": "5800",  # frequency (MHz)
-            "1.3.6.1.4.1.161.19.3.1.1.7.0": "20",  # channel width (MHz)
-            "1.3.6.1.4.1.161.19.3.1.1.9.0": "23",  # transmit power (dBm)
+            "1.3.6.1.4.1.161.19.3.1.1.8.0": 5490000,  # frequency (kHz)
+            "1.3.6.1.4.1.161.19.3.1.1.7.0": "20.0",  # channel width (MHz)
+            "1.3.6.1.4.1.161.19.3.1.1.9.0": "27 dBm",  # transmit power (dBm)
             "1.3.6.1.4.1.161.19.3.1.1.60.0": "12",  # subscribers count
             "1.3.6.1.4.1.161.19.3.1.1.51.0": "86400",  # sys uptime seconds
         }
@@ -286,9 +286,9 @@ def test_ap_summary_returns_typed_model(tmp_path: Path) -> None:
     )
     dumped = summary.model_dump(mode="json")
     assert dumped["firmware"] == "15.2.1"
-    assert dumped["carrier_frequency_mhz"] == 5800
+    assert dumped["carrier_frequency_mhz"] == 5490
     assert dumped["channel_width_mhz"] == 20
-    assert dumped["tx_power_dbm"] == 23
+    assert dumped["tx_power_dbm"] == 27
     assert dumped["subscribers_count"] == 12
     assert dumped["sys_uptime_seconds"] == 86400
 
@@ -383,7 +383,7 @@ def test_unknown_oid_warn_and_value(tmp_path: Path, caplog: pytest.LogCaptureFix
             "1.3.6.1.4.1.161.19.3.1.1.52.0": "15.2.1",
             # Wire values present even for missing OID names — the
             # tool must NOT consult them.
-            "1.3.6.1.4.1.161.19.3.1.1.8.0": "5800",
+            "1.3.6.1.4.1.161.19.3.1.1.8.0": 5490000,
         }
     )
     driver = _build_driver(inventory=inv, registry=registry, canned=canned)
@@ -408,6 +408,38 @@ def test_unknown_oid_warn_and_value(tmp_path: Path, caplog: pytest.LogCaptureFix
     assert any("OID catalog fallback" in line for line in warning_lines), (
         f"Expected a literal 'OID catalog fallback' warning; got {warning_lines!r}"
     )
+
+
+@pytest.mark.parametrize(
+    ("oid", "raw", "field", "expected"),
+    [
+        ("8.0", 5492500, "carrier_frequency_mhz", 5492.5),
+        ("7.0", "7.5", "channel_width_mhz", 7.5),
+        ("7.0", "20", "channel_width_mhz", 20),
+        ("9.0", "23", "tx_power_dbm", 23),
+        ("9.0", "garbled", "tx_power_dbm", None),
+        ("8.0", "", "carrier_frequency_mhz", None),
+    ],
+)
+def test_ap_summary_value_formats(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    oid: str,
+    raw: str | int,
+    field: str,
+    expected: float | None,
+) -> None:
+    """Issue #122: convert what the radio sends, and say so when it cannot be read."""
+    driver = _build_driver(
+        inventory=_build_inventory(tmp_path),
+        registry=_build_catalog(firmware="15.2.1", include_summary_oids=True),
+        canned=_FakeSnmpClient({f"1.3.6.1.4.1.161.19.3.1.1.{oid}": raw}),
+    )
+    assert getattr(driver.fetch_ap_summary("ap-7400-01"), field) == expected
+    # Values the radio did not send are not reported as unreadable.
+    unreadable = [r.getMessage() for r in caplog.records if "unreadable" in r.getMessage()]
+    warning = f"unreadable SNMP value for {field}: {raw!r}"
+    assert unreadable == ([] if expected is not None else [warning])
 
 
 # ---------------------------------------------------------------------------
@@ -438,9 +470,9 @@ def test_catalog_minor_mismatch_warning_via_summary_call(
     canned = _FakeSnmpClient(
         {
             summary_dotted["apFirmwareVersion"]: "15.3.1",
-            "1.3.6.1.4.1.161.19.3.1.1.8.0": "5800",
-            "1.3.6.1.4.1.161.19.3.1.1.7.0": "20",
-            "1.3.6.1.4.1.161.19.3.1.1.9.0": "23",
+            "1.3.6.1.4.1.161.19.3.1.1.8.0": 5490000,
+            "1.3.6.1.4.1.161.19.3.1.1.7.0": "20.0",
+            "1.3.6.1.4.1.161.19.3.1.1.9.0": "27 dBm",
             "1.3.6.1.4.1.161.19.3.1.1.60.0": "12",
             "1.3.6.1.4.1.161.19.3.1.1.51.0": "86400",
         }
@@ -452,7 +484,7 @@ def test_catalog_minor_mismatch_warning_via_summary_call(
 
     assert isinstance(summary, ApSummary)
     dumped = summary.model_dump(mode="json")
-    assert dumped["carrier_frequency_mhz"] == 5800
+    assert dumped["carrier_frequency_mhz"] == 5490
 
     warning_lines = [
         record.getMessage() for record in caplog.records if record.levelno == logging.WARNING

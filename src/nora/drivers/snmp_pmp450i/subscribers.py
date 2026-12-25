@@ -51,6 +51,8 @@ if TYPE_CHECKING:
 # would defeat the spy contract.
 from pydantic import BaseModel, ConfigDict, Field
 
+from nora.drivers.snmp_pmp450i.report import _coerce_decimal, parse_or_none
+from nora.drivers.snmp_pmp450i.report import _coerce_int as _parse_int
 from nora.intervention_memory.tools import search_intervention_history
 
 logger = logging.getLogger("nora.drivers.snmp_pmp450i.subscribers")
@@ -135,8 +137,8 @@ class SmDetailedDiagnostics(BaseModel):
     luid: str
     snr_v_db: int | None = None
     snr_h_db: int | None = None
-    ssr_link_db: int | None = None
-    rx_level_dbm: int | None = None
+    ssr_link_db: float | None = None
+    rx_level_dbm: float | None = None
     retransmits: int | None = None
     interface_errors: int | None = None
 
@@ -454,16 +456,6 @@ def _coerce_int(value: str | int | None) -> int:
         return int(value)
     except (TypeError, ValueError):
         return 0
-
-
-def _coerce_optional_int(value: str | int | None) -> int | None:
-    """Coerce ``value`` to ``int | None``; missing values stay ``None``."""
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _coerce_link_sess_state(value: str | int | None) -> str:
@@ -795,11 +787,11 @@ def fetch_sm_detailed_diagnostics(
 
     return SmDetailedDiagnostics(
         luid=luid,
-        snr_v_db=_coerce_optional_int(snr_v),
-        snr_h_db=_coerce_optional_int(snr_h),
-        ssr_link_db=_coerce_optional_int(ssr_link),
-        rx_level_dbm=_coerce_optional_int(rx_level),
-        retransmits=_coerce_optional_int(retransmits),
+        snr_v_db=parse_or_none(_parse_int, snr_v, "snr_v_db"),
+        snr_h_db=parse_or_none(_parse_int, snr_h, "snr_h_db"),
+        ssr_link_db=parse_or_none(_coerce_decimal, ssr_link, "ssr_link_db"),
+        rx_level_dbm=parse_or_none(_coerce_decimal, rx_level, "rx_level_dbm"),
+        retransmits=parse_or_none(_parse_int, retransmits, "retransmits"),
         # ``interface_errors`` is reserved for the future
         # ``smInterfaceErrors`` OID; the slice-3 catalog carries only
         # the per-LUID counters above. The field stays ``None`` rather
