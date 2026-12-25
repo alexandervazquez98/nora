@@ -207,7 +207,7 @@ def snmp_get_ap_summary(device_id: str) -> dict[str, Any]:
 
     Returns an `ApSummary` carrying firmware, carrier frequency,
     channel width, tx power, subscriber count, and sys uptime. Every
-    field is a typed scalar (`str | int | None`); missing OIDs fall
+    field is a typed scalar (`str | int | float | None`); missing OIDs fall
     back to ``None`` with a literal ``"OID catalog fallback: ..."``
     warning rather than crashing the wire frame.
 

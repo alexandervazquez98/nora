@@ -27,7 +27,7 @@ Pure read of the catalog-resolved AP summary OIDs. No write frames, no SM-side e
 
 ## Outputs
 
-Typed `ApSummary` carrying firmware, carrier frequency, channel width, tx power, subscriber count, and sys uptime. JSON-serialised through `model_dump(mode="json")`.
+Typed `ApSummary` carrying firmware, carrier frequency, channel width, tx power, subscriber count, and sys uptime. JSON-serialised through `model_dump(mode="json")`. Carrier frequency and channel width are in MHz and may be fractional; tx power is in dBm. A field is `null` when the radio did not send it or sent something unreadable; the second case also logs a warning.
 
 ## Failure modes
 

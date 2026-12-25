@@ -36,6 +36,14 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import BaseModel, ConfigDict
 
+from nora.drivers.snmp_pmp450i.report import (
+    _coerce_dbm_display,
+    _coerce_decimal,
+    _coerce_int,
+    _coerce_khz_to_mhz,
+    parse_or_none,
+)
+
 if TYPE_CHECKING:
     from nora.drivers.inventory import Device
     from nora.drivers.oid_catalog import OidCatalog
@@ -62,8 +70,8 @@ class ApSummary(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     firmware: str | None = None
-    carrier_frequency_mhz: int | None = None
-    channel_width_mhz: int | None = None
+    carrier_frequency_mhz: float | None = None
+    channel_width_mhz: float | None = None
     tx_power_dbm: int | None = None
     subscribers_count: int | None = None
     sys_uptime_seconds: int | None = None
@@ -196,32 +204,6 @@ def _safe_get(client: "SnmpClient", dotted_oid: str) -> str | int | None:
         return None
 
 
-def _coerce_int(value: str | int | None) -> int | None:
-    """Coerce ``value`` to ``int`` or return ``None``.
-
-    Cambium agents return OctetString for some scalars (string-typed
-    raw value); the driver layer accepts both. ``int(value)`` rejects
-    non-numeric strings — we return ``None`` so the typed model
-    surfaces "unknown" rather than crashing on bad data.
-    """
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _coerce_float(value: str | int | None) -> float | None:
-    """Coerce ``value`` to ``float`` or return ``None``."""
-    if value is None:
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
 # ---------------------------------------------------------------------------
 # Public helpers — slice 2 read tool bodies.
 # ---------------------------------------------------------------------------
@@ -252,20 +234,30 @@ def fetch_ap_summary(*, driver: Any, device_id: str) -> ApSummary:
 
         return ApSummary(
             firmware=str(firmware_value) if firmware_value is not None else None,
-            carrier_frequency_mhz=_coerce_int(
-                _safe_get(client, carrier_dotted) if carrier_dotted else None
+            carrier_frequency_mhz=parse_or_none(
+                _coerce_khz_to_mhz,
+                _safe_get(client, carrier_dotted) if carrier_dotted else None,
+                "carrier_frequency_mhz",
             ),
-            channel_width_mhz=_coerce_int(
-                _safe_get(client, channel_dotted) if channel_dotted else None
+            channel_width_mhz=parse_or_none(
+                _coerce_decimal,
+                _safe_get(client, channel_dotted) if channel_dotted else None,
+                "channel_width_mhz",
             ),
-            tx_power_dbm=_coerce_int(
-                _safe_get(client, tx_power_dotted) if tx_power_dotted else None
+            tx_power_dbm=parse_or_none(
+                _coerce_dbm_display,
+                _safe_get(client, tx_power_dotted) if tx_power_dotted else None,
+                "tx_power_dbm",
             ),
-            subscribers_count=_coerce_int(
-                _safe_get(client, subscribers_dotted) if subscribers_dotted else None
+            subscribers_count=parse_or_none(
+                _coerce_int,
+                _safe_get(client, subscribers_dotted) if subscribers_dotted else None,
+                "subscribers_count",
             ),
-            sys_uptime_seconds=_coerce_int(
-                _safe_get(client, uptime_dotted) if uptime_dotted else None
+            sys_uptime_seconds=parse_or_none(
+                _coerce_int,
+                _safe_get(client, uptime_dotted) if uptime_dotted else None,
+                "sys_uptime_seconds",
             ),
         )
 
@@ -286,8 +278,12 @@ def fetch_frame_utilization(*, driver: Any, device_id: str) -> FrameUtilization:
         dl_dotted = _safe_lookup(catalog, "frameUtilizationDlPct")
         ul_dotted = _safe_lookup(catalog, "frameUtilizationUlPct")
         return FrameUtilization(
-            dl_pct=_coerce_float(_safe_get(client, dl_dotted) if dl_dotted else None),
-            ul_pct=_coerce_float(_safe_get(client, ul_dotted) if ul_dotted else None),
+            dl_pct=parse_or_none(
+                _coerce_decimal, _safe_get(client, dl_dotted) if dl_dotted else None, "dl_pct"
+            ),
+            ul_pct=parse_or_none(
+                _coerce_decimal, _safe_get(client, ul_dotted) if ul_dotted else None, "ul_pct"
+            ),
         )
 
     result = _resolve_and_fetch(driver=driver, device_id=device_id, fetcher=_fetcher)

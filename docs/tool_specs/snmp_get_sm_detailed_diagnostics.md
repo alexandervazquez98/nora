@@ -29,7 +29,7 @@ Pure read against one SM under the AP. No write frames. Idempotent.
 
 ## Outputs
 
-`SmDetailedDiagnostics` carrying jitter, CINR, Rx/Tx levels, retransmits, and reserved interface error counters for one SM.
+`SmDetailedDiagnostics` carrying jitter, CINR, Rx/Tx levels, retransmits, and reserved interface error counters for one SM. `rx_level_dbm` and `ssr_link_db` keep the radio's decimals (e.g. `-71.9`). A field is `null` when the value was missing or unreadable; the second case also logs a warning.
 
 ## Failure modes
 
