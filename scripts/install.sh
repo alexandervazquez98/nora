@@ -426,30 +426,10 @@ phase_catalog() {
         return 0
     fi
 
-    local catalog
-    # `find ... -print0 | while IFS= read -r -d ''` is the safe form for
-    # arbitrary filenames; we use plain `find ... | while read -r` here
-    # because catalog paths are constrained (vendor/model/firmware.json)
-    # and the failure mode (space in path) is benign — the runner will
-    # just fail to find that file.
-    #
-    # Each catalog lives at <output_root>/<vendor>/<model>/<firmware>.json.
-    # We MUST pass --vendor / --model / --firmware so sign_catalog.py
-    # writes the correct envelope; without them it defaults to
-    # cambium/pmp450i/15.2.1 and every iteration of this loop re-signs
-    # the SAME file, leaving the other firmware (e.g. 15.3.0.json)
-    # unsigned. That unsigned catalog then fails HMAC verification at
-    # boot with `CatalogVerificationError: signature mismatch`. Closes
-    # #32.
-    while IFS= read -r catalog; do
-        [ -z "${catalog}" ] && continue
-        local firmware vendor model
-        firmware="$(basename "${catalog}" .json)"
-        model="$(basename "$(dirname "${catalog}")")"
-        vendor="$(basename "$(dirname "$(dirname "${catalog}")")")"
-        run "sign ${vendor}/${model}/${firmware}.json" \
-            "cd '${PREFIX}' && NORA_OID_CATALOG_SIGNING_KEY=\"\${NORA_OID_CATALOG_SIGNING_KEY:-}\" '${PREFIX}/.venv/bin/python' '${PREFIX}/scripts/sign_catalog.py' --vendor '${vendor}' --model '${model}' --firmware '${firmware}' --output-root '${PREFIX}/data/oid-catalogs'"
-    done < <(find "${PREFIX}/data/oid-catalogs" -name '*.json' -type f)
+    # `--all` signs one catalog per file under sources/, whatever its
+    # vendor, model or firmware (#32), and stops at the first failure.
+    run "sign every OID catalog" \
+        "cd '${PREFIX}' && NORA_OID_CATALOG_SIGNING_KEY=\"\${NORA_OID_CATALOG_SIGNING_KEY:-}\" '${PREFIX}/.venv/bin/python' '${PREFIX}/scripts/sign_catalog.py' --all --output-root '${PREFIX}/data/oid-catalogs'"
 }
 
 phase_systemd() {
