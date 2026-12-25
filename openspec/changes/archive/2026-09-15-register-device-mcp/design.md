@@ -106,9 +106,9 @@ Error paths: `InvalidHostError(host)` pre-wire; `DeviceUnreachable(host)` on `OS
 
 ## 5. Sequence flows
 
-**Happy path.** `register_device("10.53.20.5","MEXI2-BB-RW",True)` → `DeviceResolver.build` → `Device` → `SnmpClient.get_oid("1.3.6.1.2.1.1.1.0")` → sysDescr bytes → `driver.register(device)` → `MutableInventory._overlay[id]=device` → `DeviceRecord.model_dump`. Later `snmp_get_ap_summary(device_id)` → `driver._inventory.get` → overlay hit.
+**Happy path.** `register_device("192.0.2.14","example-community-rw",True)` → `DeviceResolver.build` → `Device` → `SnmpClient.get_oid("1.3.6.1.2.1.1.1.0")` → sysDescr bytes → `driver.register(device)` → `MutableInventory._overlay[id]=device` → `DeviceRecord.model_dump`. Later `snmp_get_ap_summary(device_id)` → `driver._inventory.get` → overlay hit.
 
-**Failure path.** sysDescr raises `OSError` → `DeviceUnreachable("10.53.20.5")`; no `driver.register` call; `device_ids` unchanged.
+**Failure path.** sysDescr raises `OSError` → `DeviceUnreachable("192.0.2.14")`; no `driver.register` call; `device_ids` unchanged.
 
 ## 6. Inventory.get() call site migration
 

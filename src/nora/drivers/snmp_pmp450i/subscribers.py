@@ -263,7 +263,7 @@ _DEGRADED_MODULATIONS: frozenset[str] = frozenset({"1X", "2X"})
 # Issue #58 (2026-09-19): the previous code assumed the radio returned
 # the string literal ``"LINKED"`` or ``"DOWN"`` for this column, but
 # the MIB defines it as an INTEGER enum (verified against production
-# firmware 25.0.1 on APs 10.53.7.4 / 10.53.8.2). The wire value is the
+# firmware 25.0.1 on APs 192.0.2.10 / 192.0.2.11). The wire value is the
 # raw integer; the fold helper maps it to a semantic name. The enum
 # values match the WHISP-APS-MIB ``SYNTAX INTEGER { ... }`` block
 # verbatim.

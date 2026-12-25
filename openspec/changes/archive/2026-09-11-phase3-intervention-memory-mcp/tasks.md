@@ -262,7 +262,7 @@ Group numbering follows the user's prompt. Tasks are ordered by dependency (stor
 ## Task 9.4 — ✅ DONE — Sanitizer bound at MCP tool boundary (R-NEW-2)
 
 - **Goal**: End-to-end verification that free-text fields in the tool output are sanitized AND structured top-level fields bypass.
-- **Strict TDD**: RED — two tests in `tests/test_server.py` or `tests/intervention_memory/test_tools.py`: `test_free_text_fields_in_search_output_sanitized_via_mcp_wrapper` (record with `record_name` containing `10.53.12.4` → MCP tool output's `record_name` does NOT contain `10.53.12.4`, contains `RADIO_NODE_*`), `test_structured_top_level_fields_bypass_via_mcp_wrapper` (`intervention_id == "INT-1-10.0.0.5-..."` is byte-identical in the output). GREEN — write the tests against the registered MCP tool wrappers, using a real `Sanitizer()` instance via `set_runtime_state`. REFACTOR — share a `seed_intervention_record(...)` helper across both tests.
+- **Strict TDD**: RED — two tests in `tests/test_server.py` or `tests/intervention_memory/test_tools.py`: `test_free_text_fields_in_search_output_sanitized_via_mcp_wrapper` (record with `record_name` containing `192.0.2.12` → MCP tool output's `record_name` does NOT contain `192.0.2.12`, contains `RADIO_NODE_*`), `test_structured_top_level_fields_bypass_via_mcp_wrapper` (`intervention_id == "INT-1-10.0.0.5-..."` is byte-identical in the output). GREEN — write the tests against the registered MCP tool wrappers, using a real `Sanitizer()` instance via `set_runtime_state`. REFACTOR — share a `seed_intervention_record(...)` helper across both tests.
 - **Files touched**: `tests/test_server.py` (modify, +35 LOC test).
 - **Spec scenarios covered**: R-NEW-2-S1, R-NEW-2-S2.
 - **Depends on**: Task 9.1, Task 3.2.

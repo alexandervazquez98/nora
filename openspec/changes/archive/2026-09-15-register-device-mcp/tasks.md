@@ -92,7 +92,7 @@
 4. Test: `test_register_device_rejects_malformed_host` — `host="not-an-ip"`; `InvalidHostError` raised; no wire frame.
 5. Test: `test_register_device_rejects_invalid_community` — fake raises `puresnmp.exc.SnmpError`; `InvalidCommunity("bogus-community")` raised.
 6. Test: `test_register_device_two_calls_return_distinct_device_ids` — two consecutive `register_device(host="192.0.2.10", community="...", validate=False)`; both `device_id`s differ and both reachable via `MutableInventory.get(...)`.
-7. Test: `test_register_device_payload_masks_credentials` — `DeviceRecord.model_dump(mode="json")` shows `"community": "**********"`; literal `"MEXI2-BB-RW"` absent.
+7. Test: `test_register_device_payload_masks_credentials` — `DeviceRecord.model_dump(mode="json")` shows `"community": "**********"`; literal `"example-community-rw"` absent.
 8. Test: `test_register_device_free_text_error_message_is_sanitized` — `DeviceUnreachable` message carries `192.0.2.10`; tool serialisation replaces with synthetic alias; typed `device_id`/`host` byte-identical.
 9. Implementation: `register_device.py` — `_register_device_impl(driver, host, community, validate, sanitizer)` + frozen Pydantic `DeviceRecord` (with `SecretStr` community). Body: `DeviceResolver.build(host, "v2c", SnmpCredentials(community))` → optional `sysDescr` GET → `driver.register(device)` → `model_dump(mode="json")`.
 10. Verify: `uv run pytest tests/test_register_device.py -v` → 8 tests green.
@@ -224,7 +224,7 @@
 - modified: `tests/test_integration_boot.py` or `tests/test_integration.py` (~+20 lines: end-to-end boot via `cli.main()`; assert all 12 tools listed; assert `register_device` round-trip succeeds against snmpsim v2c agent for `192.0.2.10`)
 
 **Strict TDD sequence**:
-1. Test: `tests/test_integration.py::test_boot_with_register_device_round_trip` — `cli.main()` runs; boots `mcp`; `tools/list` returns 12; call `register_device(host="192.0.2.10", community="MEXI2-BB-RW", validate=True)` against snmpsim → device inserted; subsequent `snmp_get_ap_summary(device_id=<returned>)` returns typed payload.
+1. Test: `tests/test_integration.py::test_boot_with_register_device_round_trip` — `cli.main()` runs; boots `mcp`; `tools/list` returns 12; call `register_device(host="192.0.2.10", community="example-community-rw", validate=True)` against snmpsim → device inserted; subsequent `snmp_get_ap_summary(device_id=<returned>)` returns typed payload.
 2. Test: `tests/test_integration.py::test_rogue_tool_rejected_at_boot` — declare a rogue `@mcp.tool snmp_get_rogue_metric(...)` with no catalog entry; `cli.main()` raises `UncataloguedToolError(tool_name="snmp_get_rogue_metric", reason="no OID catalog entry")` BEFORE `mcp.run(...)`.
 3. Implementation: write the two integration tests; no production code changes here.
 4. Verify: `uv run python -m pytest --cov=src/nora --cov-report=term-missing` exits 0 with coverage ≥85%; `uv run ruff check . && uv run ruff format --check . && uv run mypy --strict src/nora` exits 0.
@@ -248,7 +248,7 @@
 **Procedure** (operator-only, post-merge):
 1. Build wheels and install on the operator's host.
 2. Boot against the real PMP 450i radio at the operator's tower.
-3. Confirm orchestrator → `register_device("10.53.20.5", "MEXI2-BB-RW")` succeeds and the subsequent `snmp_get_ap_summary` returns firmware + carrier freq.
+3. Confirm orchestrator → `register_device("192.0.2.14", "example-community-rw")` succeeds and the subsequent `snmp_get_ap_summary` returns firmware + carrier freq.
 4. Confirm `data/devices.yaml` is NOT modified at runtime (YAML persistence out of scope per explore §6).
 5. Confirm `git status` shows no `data/devices.yaml` tracked (gitignore fix from Task 8).
 

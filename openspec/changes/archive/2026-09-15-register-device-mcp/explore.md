@@ -85,7 +85,7 @@ collision-safe per process but NOT persisted.
 
 **Composition recommendation**: `register_device` calls
 `DeviceResolver.build(host, "v2c", SnmpCredentials(community=...))` (v2c is
-the path the issue body describes — "comunidad MEXI2-BB-RO"), then runs a
+the path the issue body describes — "comunidad example-community-ro"), then runs a
 cheap `sysDescr` GET against the resulting `Device.host`, then inserts the
 frozen `Device` into the `MutableInventory`. The resolver stays a pure
 factory; the wire validation and the inventory mutation live in the
@@ -344,11 +344,11 @@ context.
 
 Concrete flow:
 
-1. Operator types in chat: *"Diagnostica el AP 10.53.20.5 con la
-   comunidad MEXI2-BB-RO."*
+1. Operator types in chat: *"Diagnostica el AP 192.0.2.14 con la
+   comunidad example-community-ro."*
 2. Orchestrator reads the message, identifies the IP and community.
-3. Orchestrator calls `register_device(host="10.53.20.5",
-   community="MEXI2-BB-RO")` — the community is a tool argument, so it
+3. Orchestrator calls `register_device(host="192.0.2.14",
+   community="example-community-ro")` — the community is a tool argument, so it
    IS visible to the model on the way in (acceptable; the operator
    just provided it).
 4. `register_device` wraps it in `SecretStr`, validates, inserts.
@@ -497,8 +497,8 @@ brought back into sync (touching more lines than the strict
 Today, an operator handing the orchestrator an unknown IP gets:
 
 ```
-Error calling tool 'snmp_get_ap_summary': 10.53.20.5
-(backend: DeviceNotFoundError: 10.53.20.5)
+Error calling tool 'snmp_get_ap_summary': 192.0.2.14
+(backend: DeviceNotFoundError: 192.0.2.14)
 ```
 
 After this change, the same operator gets a prompt-instructed

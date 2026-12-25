@@ -46,25 +46,25 @@ A new `@mcp.tool register_device(host: str, community: str, validate: bool = Tru
 #### Scenario: register_device with validate=True succeeds on reachable radio
 
 - GIVEN a fake `SnmpClient` whose `get_oid("1.3.6.1.2.1.1.1.0")` returns `b"Cambium PMP 450i ..."`
-- WHEN `register_device(host="192.0.2.10", community="MEXI2-BB-RW", validate=True)` runs
+- WHEN `register_device(host="192.0.2.10", community="example-community-rw", validate=True)` runs
 - THEN a typed `DeviceRecord` is returned AND `MutableInventory.get(device_id)` returns the device AND a subsequent `snmp_get_ap_summary(device_id=<returned>)` succeeds
 
 #### Scenario: register_device with validate=True raises DeviceUnreachable when sysDescr fails
 
 - GIVEN a fake `SnmpClient` whose `get_oid("1.3.6.1.2.1.1.1.0")` raises `OSError`
-- WHEN `register_device(host="192.0.2.10", community="MEXI2-BB-RW", validate=True)` runs
+- WHEN `register_device(host="192.0.2.10", community="example-community-rw", validate=True)` runs
 - THEN `DeviceUnreachable("192.0.2.10")` is raised AND `MutableInventory.device_ids` remains empty
 
 #### Scenario: register_device with validate=False inserts unconditionally
 
 - GIVEN `validate=False` AND zero wire frames expected
-- WHEN `register_device(host="192.0.2.10", community="MEXI2-BB-RW", validate=False)` runs
+- WHEN `register_device(host="192.0.2.10", community="example-community-rw", validate=False)` runs
 - THEN the device is inserted AND `MutableInventory.get(device_id)` returns it AND zero SNMP frames were sent
 
 #### Scenario: register_device rejects malformed host with InvalidHostError
 
 - GIVEN `host="not-an-ip"`
-- WHEN `register_device(host="not-an-ip", community="MEXI2-BB-RW")` runs
+- WHEN `register_device(host="not-an-ip", community="example-community-rw")` runs
 - THEN `InvalidHostError("not-an-ip")` is raised AND no wire frame is sent AND `MutableInventory.device_ids` is unchanged
 
 #### Scenario: register_device rejects invalid community with InvalidCommunity
@@ -75,7 +75,7 @@ A new `@mcp.tool register_device(host: str, community: str, validate: bool = Tru
 
 #### Scenario: register_device idempotent on duplicate host returns distinct device_ids
 
-- GIVEN two consecutive `register_device(host="192.0.2.10", community="MEXI2-BB-RW", validate=False)` calls
+- GIVEN two consecutive `register_device(host="192.0.2.10", community="example-community-rw", validate=False)` calls
 - WHEN both calls complete
 - THEN the two returned `device_id`s differ (via `secrets.token_hex(3)` stem) AND both devices are reachable via `MutableInventory.get(...)`
 

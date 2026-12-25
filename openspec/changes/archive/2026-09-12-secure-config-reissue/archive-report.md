@@ -66,7 +66,7 @@ gentle-ai sdd-archive-compose \
 ```
 ============================= test session starts ==============================
 platform darwin -- Python 3.12.14, pytest-9.1.1, pluggy-1.6.0
-rootdir: /Users/macbook/Library/CloudStorage/OneDrive-SharedLibraries-Onedrive/PROGRAMMING/enlaces
+rootdir: <repo-root>
 configfile: pyproject.toml
 plugins: cov-7.1.0, timeout-2.4.0, anyio-4.15.1, hypothesis-6.168.0
 collected 17 items
@@ -87,7 +87,7 @@ tests/test_config.py .................                                   [100%]
 ..................................................................       [100%]
 =============================== warnings summary ===============================
 tests/test_server.py::test_module_main_can_be_imported
-  /Users/macbook/Library/CloudStorage/OneDrive-SharedLibraries-Onedrive/PROGRAMMING/enlaces/tests/test_server.py:187: DeprecationWarning: `python -m nora` is deprecated and will be removed in the next minor release. Use the `nora-mcp` console script instead.
+  <repo-root>/tests/test_server.py:187: DeprecationWarning: `python -m nora` is deprecated and will be removed in the next minor release. Use the `nora-mcp` console script instead.
     from nora import __main__ as main_mod
 
 -- Docs: https://docs.readthedocs.io/en/stable/how-to/capture-warnings.html

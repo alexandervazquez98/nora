@@ -144,9 +144,9 @@ Every free-text field in the twelve tool responses SHALL pass through `Sanitizer
 
 #### Scenario: credential masking on `register_device` success payload
 
-- GIVEN a successful `register_device("192.0.2.10", "MEXI2-BB-RW")` call
+- GIVEN a successful `register_device("192.0.2.10", "example-community-rw")` call
 - WHEN `device.model_dump(mode="json")` runs
-- THEN the `community` field renders as `"**********"` AND the literal `MEXI2-BB-RW` does NOT appear
+- THEN the `community` field renders as `"**********"` AND the literal `example-community-rw` does NOT appear
 
 ### Requirement: R-NEW-3 — Hard Read-Only Contract (AST Guard)
 

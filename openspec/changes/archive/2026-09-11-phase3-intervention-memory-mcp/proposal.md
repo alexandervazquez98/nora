@@ -226,7 +226,7 @@ def search_intervention_history(
 
 ```python
 class Tools:
-    INTERVENTIONS_DIR = ""  # openchat deploy script overwrites with /app/backend/data/interventions|/home/alex/openchat/data/interventions
+    INTERVENTIONS_DIR = ""  # openchat deploy script overwrites with /app/backend/data/interventions|/home/<user>/openchat/data/interventions
     KEYWORD_SEARCH_MAX_RECORDS = 1000
     CORRELATE_SCAN_LIMIT = 50
 
@@ -247,7 +247,7 @@ class Tools:
 | `src/nora/sanitizer.py` | Unchanged | Existing `Sanitizer.sanitize(...)` already masks private IPv4 (10/8, 172.16/12, 192.168/16, 127/8) + MAC (colon or hyphen delimited) + serial + hostname aliases. Confirmed covers every free-text field in tool output (`record_name`, `findings_and_dictamen`, `recommended_action`, `agent_name`, `system_name`, `note`, `target_ip`). Document the contract in `intervention_memory/sanitize.py:module-docstring`. |
 | `src/nora/core/session_journal.py` | Borrowed (re-implemented in `storage.py`) | Re-implement the `_load_or_create_or_recover` per-file try/except pattern (lines 452–469) in `intervention_memory/storage.py`: `try: json.load + model_validate except (json.JSONDecodeError, ValidationError): logger.warning(filename); continue`. NORA does NOT use `SessionJournal` because it reads other-process files. |
 | `pyproject.toml` | Possibly raised | Verify coverage threshold (85% in `openspec/config.yaml:116`) after new modules land. Each new module has ≥5 unit tests; expected coverage ≥90% on `intervention_memory/*`. If 85% is hit, no bump needed. `pytest-asyncio` is NOT introduced — tool bodies are sync (FastMCP handles wrapping); the shim's `async def` methods match openchat's in-process execution convention. `[tool.pytest.ini_options]` stays unchanged. |
-| `.env.example` | Extended | New section with `NORA_INTERVENTIONS_DIR=./var/interventions/` + comment explaining the operator wires the real `.22` path (e.g., `/app/backend/data/interventions` if docker-mounted, else `/home/alex/openchat/data/interventions`); plus `NORA_INTERVENTIONS_KEYWORD_SEARCH_MAX_RECORDS=1000` and `NORA_INTERVENTIONS_CORRELATE_SCAN_LIMIT=50` commented-out as overrides. **Do NOT commit a real production path.** |
+| `.env.example` | Extended | New section with `NORA_INTERVENTIONS_DIR=./var/interventions/` + comment explaining the operator wires the real `.22` path (e.g., `/app/backend/data/interventions` if docker-mounted, else `/home/<user>/openchat/data/interventions`); plus `NORA_INTERVENTIONS_KEYWORD_SEARCH_MAX_RECORDS=1000` and `NORA_INTERVENTIONS_CORRELATE_SCAN_LIMIT=50` commented-out as overrides. **Do NOT commit a real production path.** |
 
 ## 8. Open decisions (close 6 from explore.md)
 

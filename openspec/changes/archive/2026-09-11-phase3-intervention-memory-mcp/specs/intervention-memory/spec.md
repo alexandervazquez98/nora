@@ -147,9 +147,9 @@ free-text field in every returned record SHALL pass through
 
 #### Scenario: free-text fields are sanitized in output
 
-- GIVEN a record whose `record_name` contains `10.53.12.4`
+- GIVEN a record whose `record_name` contains `192.0.2.12`
 - WHEN `search_intervention_history(settings)` returns the record
-- THEN `record["record_name"]` does NOT contain `10.53.12.4`
+- THEN `record["record_name"]` does NOT contain `192.0.2.12`
 - AND it contains a `RADIO_NODE_*` alias
 
 ### Requirement: R5 — `get_device_lifecycle_summary` Tool Contract
