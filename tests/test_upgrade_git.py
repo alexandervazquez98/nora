@@ -650,3 +650,34 @@ def test_prefix_may_be_a_symlink(host: _Host) -> None:
     host.prefix = link
     host.upgrade()
     assert host.read("new/file.txt") == "new"
+
+
+@pytest.mark.parametrize("on_branch", [True, False])
+def test_manual_recovery_makes_the_crash_marker_stale(host: _Host, on_branch: bool) -> None:
+    if not on_branch:
+        _git(host.prefix, "checkout", "-q", "--detach")
+    host.publish({"code.txt": "v2"})
+    _crash_at(host, lambda args: args[0] == "uv")
+    manual = host.publish({"code.txt": "v3"})
+    _git(host.prefix, "fetch", "-q")
+    _git(host.prefix, "checkout", "-q", manual)  # recovered by hand, detached
+    assert upgrade_mod.preflight(prefix=host.prefix, ref=manual, runner=host.run).noop
+
+    host.publish({"code.txt": "v4"})
+    host.smoke_fails = True
+    with pytest.raises(UpgradeFailed, match=f"rolled back to {manual}"):
+        host.upgrade()
+    assert host.read("code.txt") == "v3"
+    assert _git(host.prefix, "rev-parse", "main") == host.old  # never moved
+    assert _git(host.prefix, "for-each-ref", "refs/nora") == ""
+
+
+def test_second_crash_while_retrying_with_another_version(host: _Host) -> None:
+    host.publish({"code.txt": "v2"})
+    _crash_at(host, lambda args: args[0] == "uv")
+    host.publish({"code.txt": "v3"})
+    _crash_at(host, lambda args: _is_target_checkout(host, args))
+    host.smoke_fails = True
+    with pytest.raises(UpgradeFailed, match=f"rolled back to {host.old}"):
+        host.upgrade()
+    assert host.read("code.txt") == "v1"

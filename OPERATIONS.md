@@ -213,6 +213,15 @@ A failure in steps 3-7, including Ctrl-C or a dropped SSH session, returns the c
 
 If the host loses power or the process is killed, run `sudo nora upgrade` again: it detects the unfinished upgrade and completes it, or returns to the version that was running before. Files you edited in between are kept; if the release would replace one, the command stops and names it.
 
+Prefer that over recovering by hand. If you did finish the same version by hand, forget the unfinished upgrade so that a later failure does not return to the older version:
+
+```bash
+cd /opt/nora
+for ref in from to at; do sudo git update-ref --no-deref -d "refs/nora/upgrade-$ref"; done
+```
+
+Moving to any other version by hand needs no cleanup.
+
 `uv` must be on root's `PATH`; `sudo` often drops `~/.local/bin`.
 
 **Manual fallback** (kept for air-gapped hosts, custom packagers, and recovery from a wedged `nora upgrade`):

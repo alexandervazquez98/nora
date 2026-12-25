@@ -90,6 +90,7 @@ RESTART: Final[list[str]] = ["systemctl", "restart", "nora-mcp"]
 # after a crash continue, and still roll back to the original version.
 UPGRADE_FROM: Final[str] = "refs/nora/upgrade-from"
 UPGRADE_TO: Final[str] = "refs/nora/upgrade-to"
+UPGRADE_AT: Final[str] = "refs/nora/upgrade-at"  # HEAD when the last attempt began
 
 # How long a git command that outlived a crash may still hold the index.
 INDEX_LOCK_WAIT_SECONDS: float = 10.0
@@ -807,31 +808,50 @@ def acquire_lock(prefix: Path) -> IO[str] | None:
     return lock
 
 
-def _unfinished_start(runner: Runner, prefix: Path) -> str:
-    """SHA an unfinished upgrade started from, or ``""`` if there is none."""
-    args = ["git", "rev-parse", "--verify", "--quiet", f"{UPGRADE_FROM}^{{commit}}"]
+def _commit_of(runner: Runner, prefix: Path, ref: str) -> str:
+    args = ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]
     try:
         return _run_or_raise(runner, args, cwd=prefix).stdout.strip()
     except subprocess.CalledProcessError:
         return ""
 
 
+def _unfinished_start(runner: Runner, prefix: Path) -> str:
+    """SHA an unfinished upgrade started from, or ``""`` if there is none.
+
+    A crash leaves HEAD at one of the recorded versions. Anywhere else,
+    someone has recovered by hand and the record no longer applies.
+    """
+    start = _commit_of(runner, prefix, UPGRADE_FROM)
+    if not start:
+        return ""
+    known = {start, *(_commit_of(runner, prefix, ref) for ref in (UPGRADE_TO, UPGRADE_AT))}
+    return start if _commit_of(runner, prefix, "HEAD") in known else ""
+
+
 def _mark_unfinished(
     runner: Runner, prefix: Path, *, start_sha: str, branch: str, target_sha: str, resumed: bool
 ) -> None:
-    _run_or_raise(runner, ["git", "update-ref", UPGRADE_TO, target_sha], cwd=prefix)
+    def record(ref: str, commit: str) -> None:
+        # Without --no-deref, a stale UPGRADE_FROM would move the branch.
+        _run_or_raise(runner, ["git", "update-ref", "--no-deref", ref, commit], cwd=prefix)
+
+    if not resumed:
+        _mark_finished(runner, prefix)  # drop what a manual recovery left behind
+    record(UPGRADE_AT, "HEAD")
+    record(UPGRADE_TO, target_sha)
     if resumed:
         return  # keep pointing at the version that last worked
     if branch:
         mark = ["git", "symbolic-ref", UPGRADE_FROM, f"refs/heads/{branch}"]
+        _run_or_raise(runner, mark, cwd=prefix)
     else:
-        mark = ["git", "update-ref", UPGRADE_FROM, start_sha]
-    _run_or_raise(runner, mark, cwd=prefix)
+        record(UPGRADE_FROM, start_sha)
 
 
 def _mark_finished(runner: Runner, prefix: Path) -> None:
     try:
-        for ref in (UPGRADE_FROM, UPGRADE_TO):
+        for ref in (UPGRADE_FROM, UPGRADE_TO, UPGRADE_AT):
             _run_or_raise(runner, ["git", "update-ref", "--no-deref", "-d", ref], cwd=prefix)
     except subprocess.CalledProcessError as exc:
         # Harmless: the next run repeats the upgrade instead of skipping it.
