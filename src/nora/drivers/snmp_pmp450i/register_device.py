@@ -35,6 +35,7 @@ import puresnmp.exc
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from nora.drivers.exceptions import (
+    DefaultCommunityRejected,
     DeviceUnreachable,
     DriverError,
     DuplicateDeviceError,
@@ -52,6 +53,8 @@ logger = logging.getLogger(__name__)
 # Same OID `Pmp450iSnmpDriver.report_firmware` reads; the validate
 # path uses it as the cheapest reachability probe.
 _SYSDESCR_OID: str = "1.3.6.1.2.1.1.1.0"
+
+_DEFAULT_COMMUNITIES: frozenset[str] = frozenset({"public", "private"})
 
 
 class DeviceRecord(BaseModel):
@@ -192,6 +195,7 @@ def _register_device_impl(
     sanitizer: Any | None,
     mutable_inventory: MutableInventory | None = None,
     client_factory: Callable[[Device], SnmpClient] | None = None,
+    allow_default_community: bool = False,
 ) -> DeviceRecord:
     """Build + validate + insert a runtime device.
 
@@ -227,6 +231,9 @@ def _register_device_impl(
         ``Device``. Tests inject fakes here; production passes the
         driver's ``client_factory``. Defaults to
         :func:`default_client_factory` when not supplied.
+    allow_default_community
+        Accept vendor-default communities. Mirrors
+        ``Settings.nora_allow_default_communities``.
 
     Returns
     -------
@@ -238,6 +245,8 @@ def _register_device_impl(
     ------
     InvalidHostError
         ``host`` is not an IPv4 literal (pre-wire).
+    DefaultCommunityRejected
+        ``community`` is a vendor default (pre-wire). No insert.
     DeviceUnreachable
         ``validate=True`` and the wire GET raised ``OSError`` or
         ``TimeoutError``. No insert.
@@ -253,6 +262,8 @@ def _register_device_impl(
     del sanitizer  # reserved for future telemetry hooks
 
     device = _build_device(host, community)
+    if not allow_default_community and community.strip().lower() in _DEFAULT_COMMUNITIES:
+        raise DefaultCommunityRejected(host)
     parsed_firmware: str | None = None
     raw_sysdescr: str | None = None
 

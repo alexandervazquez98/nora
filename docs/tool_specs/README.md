@@ -59,6 +59,7 @@ Direct execution; orchestrator may invoke immediately. No operator interaction, 
 | `icmp_get_sector_stability_progress` | [icmp_get_sector_stability_progress.md](./icmp_get_sector_stability_progress.md) |
 | `icmp_cancel_sector_stability_probe` | [icmp_cancel_sector_stability_probe.md](./icmp_cancel_sector_stability_probe.md) |
 | `nora_get_tool_spec` | [nora_get_tool_spec.md](./nora_get_tool_spec.md) |
+| `register_device` | [register_device.md](./register_device.md) |
 | `search_intervention_history` | [search_intervention_history.md](./search_intervention_history.md) |
 | `snmp_get_ap_summary` | [snmp_get_ap_summary.md](./snmp_get_ap_summary.md) |
 | `snmp_get_frame_utilization` | [snmp_get_frame_utilization.md](./snmp_get_frame_utilization.md) |

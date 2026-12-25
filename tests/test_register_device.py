@@ -564,3 +564,72 @@ def test_register_device_translates_all_wire_failures_to_typed() -> None:
                 mutable_inventory=wrapper,
                 client_factory=client_factory,
             )
+
+
+# ---------------------------------------------------------------------------
+# Default communities — models guess them when the operator gave none.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("validate", [True, False])
+@pytest.mark.parametrize("community", ["public", "private", "PUBLIC", " public "])
+def test_register_device_rejects_default_community(community: str, validate: bool) -> None:
+    """Rejected before any wire frame, nothing inserted, value not echoed."""
+    from nora.drivers.exceptions import DefaultCommunityRejected
+
+    wrapper = MutableInventory(base=Inventory(devices={}))
+    canned = _FakeSnmpClient({"1.3.6.1.2.1.1.1.0": "Cambium PMP 450i"})
+
+    with pytest.raises(DefaultCommunityRejected) as exc_info:
+        _invoke(community=community, validate=validate, canned=canned, mutable_inventory=wrapper)
+
+    assert canned.get_calls == []
+    assert wrapper.device_ids == []
+    assert "operator" in str(exc_info.value)
+    assert community.strip().lower() not in str(exc_info.value).lower()
+
+
+def test_register_device_accepts_community_containing_a_default_word() -> None:
+    """Only exact default values are rejected."""
+    assert _invoke(community="public-tower-7").host == "192.0.2.10"
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_register_device_tool_honours_default_community_setting(
+    monkeypatch: pytest.MonkeyPatch, allowed: bool
+) -> None:
+    """`NORA_ALLOW_DEFAULT_COMMUNITIES=true` accepts default communities."""
+    from types import SimpleNamespace
+
+    from nora import server as server_mod
+    from nora.config import Settings
+    from nora.drivers.exceptions import DefaultCommunityRejected
+
+    monkeypatch.setenv("NORA_ALLOW_DEFAULT_COMMUNITIES", str(allowed).lower())
+    settings = Settings(_env_file=None)
+    wrapper = MutableInventory(base=Inventory(devices={}))
+    monkeypatch.setattr(server_mod, "get_runtime_state", lambda: settings)
+    monkeypatch.setattr(server_mod, "get_driver", lambda: SimpleNamespace(_inventory=wrapper))
+
+    if allowed:
+        record = server_mod.register_device("192.0.2.10", "public", validate=False)
+        assert record["community"] == "**********"
+        assert wrapper.device_ids == [record["device_id"]]
+    else:
+        with pytest.raises(DefaultCommunityRejected):
+            server_mod.register_device("192.0.2.10", "public", validate=False)
+        assert wrapper.device_ids == []
+
+
+def test_register_device_spec_is_exposed() -> None:
+    """The spec can be read, and it forbids inventing a community."""
+    import asyncio
+    from pathlib import Path
+
+    from nora import server as server_mod
+    from nora.prompts.registry import PromptRegistry
+
+    specs_dir = Path(__file__).resolve().parent.parent / "docs" / "tool_specs"
+    assert "Never invent" in PromptRegistry.scan(specs_dir).get("register_device").body
+    prompts = asyncio.run(server_mod.mcp.list_prompts())
+    assert "register_device" in {p.name for p in prompts}

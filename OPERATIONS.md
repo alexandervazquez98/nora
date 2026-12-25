@@ -446,6 +446,14 @@ re-mint takes one CLI invocation (`nora hitl mint`). Phase-3 will
 introduce a multi-key rotation story that supports overlapping validity
 windows.
 
+### Default SNMP communities in `register_device`
+
+`register_device` rejects the vendor-default communities `public` and
+`private` with `DefaultCommunityRejected`, before contacting the radio.
+Models tend to guess them when the operator gave no community. If your
+radios really use one, set `NORA_ALLOW_DEFAULT_COMMUNITIES=true` and
+restart NORA. Devices listed in `data/devices.yaml` are not affected.
+
 ### Hard-break legacy stub tokens
 
 The previous stub token format (`stub-<operator-id>-<unix>` JSON, no
