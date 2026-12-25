@@ -641,3 +641,12 @@ def test_half_applied_permission_change_does_not_block_the_retry(host: _Host) ->
     host.upgrade()
     assert host.read("code.txt") == "v2"
     assert os.access(host.prefix / "tool.sh", os.X_OK)
+
+
+def test_prefix_may_be_a_symlink(host: _Host) -> None:
+    host.publish({"code.txt": "v2", "added.txt": "new", "new/file.txt": "new"})
+    link = host.root / "link"
+    link.symlink_to(host.prefix, target_is_directory=True)
+    host.prefix = link
+    host.upgrade()
+    assert host.read("new/file.txt") == "new"

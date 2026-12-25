@@ -689,7 +689,8 @@ def _conflicting_edits(runner: Runner, prefix: Path, target_sha: str) -> list[st
             conflicts.update(p for p in inside if p not in changed)
         elif os.path.lexists(path):
             conflicts.add(name)
-        for parent in Path(name).parents:
+        # The last parent is the prefix itself, which may be a symlink.
+        for parent in list(Path(name).parents)[:-1]:
             blocker = prefix / parent
             is_file = os.path.lexists(blocker) and (blocker.is_symlink() or not blocker.is_dir())
             if is_file and str(parent) not in changed:
