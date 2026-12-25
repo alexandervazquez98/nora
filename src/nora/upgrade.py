@@ -691,16 +691,21 @@ def _source_env_file(config_dir: Path) -> dict[str, str]:
     if not env_file.is_file():
         return env
     for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+        # Read word by word: anything after the assignment is a comment,
+        # which may hold unbalanced quotes. `#` inside a word is literal.
+        lexer = shlex.shlex(raw_line, posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
         try:
-            words = shlex.split(raw_line, comments=True)
+            word = lexer.get_token() or ""
+            if word == "export":
+                word = lexer.get_token() or ""
         except ValueError:
             # Do not log the line: it may hold a secret.
             logger.warning("skipping a line with unbalanced quotes in %s", env_file)
             continue
-        if words[:1] == ["export"]:
-            words = words[1:]
-        if words and "=" in words[0]:
-            key, _, value = words[0].partition("=")
+        key, separator, value = word.partition("=")
+        if separator and not key.startswith("#"):
             env[key] = value
     return env
 

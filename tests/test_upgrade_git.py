@@ -351,11 +351,11 @@ def test_failed_restore_keeps_the_live_catalogs(host: _Host) -> None:
 
 @pytest.mark.parametrize(
     "line",
-    ['K="v" # prod', "K=v # prod", "export K='v'", "K=v"],
+    ['K="v#1" # prod', "K=v#1 # don't rotate", "export K='v#1'", "K=v#1", "# K=x\nK=v#1"],
 )
 def test_env_file_is_read_like_the_shell_does(tmp_path: Path, line: str) -> None:
     (tmp_path / "nora.env").write_text(f"{line}\nBROKEN='unclosed\n")
-    assert upgrade_mod._source_env_file(tmp_path) == {"K": "v"}
+    assert upgrade_mod._source_env_file(tmp_path) == {"K": "v#1"}
 
 
 def test_json_no_op_prints_json(host: _Host, capsys: pytest.CaptureFixture[str]) -> None:
