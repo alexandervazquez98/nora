@@ -366,6 +366,13 @@ Run `bash scripts/bootstrap.sh --help` for the full reference.
   nora-mcp` (no `daemon-reload` needed for env-only changes). If your
   MCP client is remote, terminate TLS at a reverse proxy in front of
   the localhost bind — never expose NORA directly.
+  With a loopback bind, FastMCP rejects requests whose `Host` header is
+  not local (HTTP 421) or that carry a foreign `Origin` (HTTP 403). If
+  the proxy forwards the public hostname, or a container connects
+  through `host.docker.internal`, list those hosts in the same env file:
+  `FASTMCP_HTTP_ALLOWED_HOSTS='["nora.example.com","host.docker.internal:*"]'`.
+- **HTTP session expiry**: stateful HTTP sessions close after 30 idle
+  minutes. The client then receives HTTP 404 and must initialize again.
 - **HA / multi-replica**: NORA has no internal coordination state. You can
   run multiple replicas reading the same `NORA_INTERVENTIONS_DIR` (the
   read path is stateless and the boot guard rejects tampered catalogs
