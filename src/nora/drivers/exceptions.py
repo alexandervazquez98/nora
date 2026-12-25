@@ -370,14 +370,15 @@ class TargetFrequencyOutOfBand(DriverError):
     radio to a frequency its hardware cannot use. No SET frame is emitted.
     """
 
-    def __init__(self, *, device_id: str, target_frequency_mhz: float, allowed: str) -> None:
+    def __init__(self, *, device_id: str, target_frequency_mhz: float, reason: str) -> None:
         super().__init__(
-            f"{device_id}: target {target_frequency_mhz} MHz is not supported by this radio "
-            f"(allowed: {allowed}); nothing was changed"
+            f"{device_id}: target {target_frequency_mhz} MHz rejected: {reason}. "
+            "Nothing was changed. Tell the operator and ask for another frequency; "
+            "do not choose one yourself."
         )
         self.device_id = device_id
         self.target_frequency_mhz = target_frequency_mhz
-        self.allowed = allowed
+        self.reason = reason
 
 
 __all__ = [

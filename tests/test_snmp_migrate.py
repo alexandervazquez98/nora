@@ -2442,6 +2442,37 @@ def test_migrate_rejects_target_outside_radio_band(
 
 
 @pytest.mark.parametrize(
+    ("target_mhz", "carrier_khz", "band_enum", "limit"),
+    [
+        (3950.0, 3_650_000, 3, "this radio only works between 3300 and 3900 MHz"),
+        (3600.0, 4_920_000, 5, "this radio cannot use 3300 to 3900 MHz"),
+    ],
+)
+def test_migrate_out_of_band_message_is_unambiguous(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target_mhz: float,
+    carrier_khz: int,
+    band_enum: int,
+    limit: str,
+) -> None:
+    """The message states the limit plainly and sends the model to the operator.
+
+    Models read the former "allowed: outside 3300.0-3900.0 MHz" as if
+    3300-3900 were the supported range.
+    """
+    from nora.drivers.exceptions import TargetFrequencyOutOfBand
+
+    radio = _radio(carrier_khz, band_enum)
+    with pytest.raises(TargetFrequencyOutOfBand) as exc_info:
+        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=target_mhz)
+    assert str(exc_info.value) == (
+        f"ap-7400-01: target {target_mhz} MHz rejected: {limit}. Nothing was changed. "
+        "Tell the operator and ask for another frequency; do not choose one yourself."
+    )
+
+
+@pytest.mark.parametrize(
     ("target_mhz", "carrier_khz", "band_enum"),
     [
         (3700.0, 3_650_000, 3),
