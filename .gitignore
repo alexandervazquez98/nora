@@ -31,6 +31,9 @@ htmlcov/
 *.key
 id_*
 
+# Runtime data (ICMP probes, intervention records)
+/var/
+
 # Logs y temporales
 *.log
 *.pid
