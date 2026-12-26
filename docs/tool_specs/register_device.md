@@ -30,7 +30,7 @@ With `validate=true`, sends one read-only `sysDescr` GET (`1.3.6.1.2.1.1.1.0`). 
 
 ## Outputs
 
-Typed `DeviceRecord`: `device_id`, `host`, `vendor`, `model`, `firmware`, `snmp_version`, `community` (always masked) and `validated`. Use the returned `device_id` in later calls. Each call creates a new `device_id`, even for the same host.
+Typed `DeviceRecord`: `device_id`, `host`, `vendor`, `model`, `firmware`, `snmp_version`, `community` (always masked) and `validated`. Use the returned `device_id` in later calls. Each call creates a new `device_id`, even for the same host; after that, the host alone no longer identifies the radio.
 
 ## Failure modes
 

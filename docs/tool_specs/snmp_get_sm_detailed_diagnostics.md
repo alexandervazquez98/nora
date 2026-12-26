@@ -16,7 +16,7 @@ Pure read against one SM under the AP. No write frames. Idempotent.
 
 ## Prerequisites
 
-- `device_id` must resolve in `Inventory`.
+- `device_id` must resolve in `Inventory`. The radio's IP is accepted too, when exactly one device has it.
 - `luid` identifies the SM within the AP sector managed by `device_id`.
 - Catalog entry for `(vendor, model, firmware)` must include the SM-diagnostics OID branch.
 
@@ -34,5 +34,6 @@ Pure read against one SM under the AP. No write frames. Idempotent.
 ## Failure modes
 
 - `DeviceNotFoundError` — unknown `device_id`.
+- `AmbiguousDeviceError` — an IP was given and several devices share it. Ask the operator which `device_id` to use.
 - `CatalogNotFoundError` — missing catalog.
 - `NetworkUnreachableError` / `SnmpTimeoutError` — wire failure.

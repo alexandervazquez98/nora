@@ -16,7 +16,7 @@ Pure read of the catalog-resolved AP summary OIDs. No write frames, no SM-side e
 
 ## Prerequisites
 
-- `device_id` must resolve in `Inventory` (YAML-backed).
+- `device_id` must resolve in `Inventory`. The radio's IP is accepted too, when exactly one device has it.
 - The catalog entry for `(vendor, model, firmware)` must include the AP summary OID branch.
 
 ## Inputs
@@ -32,5 +32,6 @@ Typed `ApSummary` carrying firmware, carrier frequency, channel width, tx power,
 ## Failure modes
 
 - `DeviceNotFoundError` — unknown `device_id`.
+- `AmbiguousDeviceError` — an IP was given and several devices share it. Ask the operator which `device_id` to use.
 - `CatalogNotFoundError` — no catalog for the device's `(vendor, model, firmware)` triple.
 - `NetworkUnreachableError` / `SnmpTimeoutError` — wire failure (typed errors).

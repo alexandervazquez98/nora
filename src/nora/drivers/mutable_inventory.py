@@ -28,7 +28,7 @@ import threading
 from typing import Protocol
 
 from nora.drivers.exceptions import DeviceNotFoundError, DuplicateDeviceError
-from nora.drivers.inventory import Device, Inventory
+from nora.drivers.inventory import Device, Inventory, find_by_host
 
 
 class _InventoryLike(Protocol):
@@ -72,17 +72,14 @@ class MutableInventory(_InventoryLike):
     def get(self, device_id: str) -> Device:
         """Return the `Device` for `device_id` or raise `DeviceNotFoundError`.
 
-        Overlay hits take priority over base hits. A miss on both
-        surfaces raises `DeviceNotFoundError(device_id)` verbatim.
+        Overlay hits take priority over base hits. When neither has the
+        id, it is matched against the host of every device; see
+        `find_by_host`.
         """
-        try:
-            return self._overlay[device_id]
-        except KeyError:
-            pass
-        try:
-            return self._base.get(device_id)
-        except DeviceNotFoundError as exc:
-            raise DeviceNotFoundError(device_id) from exc
+        device = self._overlay.get(device_id) or self._base.devices.get(device_id)
+        if device is not None:
+            return device
+        return find_by_host(device_id, [*self._overlay.values(), *self._base.devices.values()])
 
     @property
     def device_ids(self) -> list[str]:

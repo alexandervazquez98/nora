@@ -2378,6 +2378,8 @@ def _migrate_radio(
     radio: _FakeSnmpClient,
     target_mhz: float,
     token: str | None = None,
+    device_id: str = "ap-7400-01",
+    records: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run ``fetch_migrate`` against ``radio``."""
     from nora.drivers.snmp_pmp450i import migrate as migrate_mod
@@ -2398,10 +2400,16 @@ def _migrate_radio(
     monkeypatch.setattr(migrate_mod, "_start_rollback_watchdog", lambda **kw: None)
     monkeypatch.setattr(migrate_mod, "_cancel_rollback_watchdog", lambda *a, **kw: None)
     monkeypatch.setattr(migrate_mod, "_wait_for_management_reachability", lambda **kw: True)
-    monkeypatch.setattr(migrate_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
+
+    def _save(_settings: Any, record: dict[str, Any]) -> dict[str, str]:
+        if records is not None:
+            records.append(record)
+        return {"status": "OK"}
+
+    monkeypatch.setattr(migrate_mod, "save_intervention_record", _save)
     result: dict[str, Any] = migrate_mod.fetch_migrate(
         driver=driver,
-        device_id="ap-7400-01",
+        device_id=device_id,
         approval_token=_mint_valid_token() if token is None else token,
         target_frequency_mhz=target_mhz,
         settings=settings,
@@ -2495,3 +2503,44 @@ def test_migrate_accepts_target_inside_radio_band(
     result = _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=target_mhz)
     assert result["rolled_back"] is False
     assert radio._set_calls == [f"{_CARRIER_OID}={int(target_mhz * 1000)}"]
+
+
+def test_migrate_accepts_the_radio_ip_as_device_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The IP reaches the same radio, and the audit record keeps its real id."""
+    radio = _radio(4_920_000, 5)
+    records: list[dict[str, Any]] = []
+    result = _migrate_radio(
+        tmp_path,
+        monkeypatch,
+        radio=radio,
+        target_mhz=4940.0,
+        device_id="192.0.2.10",
+        records=records,
+    )
+    assert result["rolled_back"] is False
+    assert radio._set_calls == [f"{_CARRIER_OID}=4940000"]
+    assert [r["record_name"] for r in records] == ["RF migration of ap-7400-01 to 4940.0 MHz"]
+
+
+def test_migrate_by_ip_keeps_the_token_and_band_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nora.drivers.exceptions import AutonomousMutationRejected, TargetFrequencyOutOfBand
+
+    radio = _radio(4_920_000, 5)
+    with pytest.raises(AutonomousMutationRejected):
+        _migrate_radio(
+            tmp_path,
+            monkeypatch,
+            radio=radio,
+            target_mhz=4940.0,
+            token="bogus",
+            device_id="192.0.2.10",
+        )
+    with pytest.raises(TargetFrequencyOutOfBand, match="^ap-7400-01: "):
+        _migrate_radio(
+            tmp_path, monkeypatch, radio=radio, target_mhz=3600.0, device_id="192.0.2.10"
+        )
+    assert radio._set_calls == []

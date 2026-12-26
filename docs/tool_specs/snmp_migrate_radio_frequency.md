@@ -25,7 +25,7 @@ Make-before-break order (ONLINE_ACTIVE → ACTIVE_DEGRADED → AP carrier) with 
 
 ## Prerequisites
 
-- `device_id` must resolve in `Inventory`.
+- `device_id` must resolve in `Inventory`. The radio's IP is accepted too, when exactly one device has it.
 - The catalog entry for `(vendor, model, firmware)` must include the migration OID branch (`migrateCarrierFrequency`, `migratePriorCarrierFrequency`).
 - A valid `approval_token` produced by `nora hitl mint --operator-id <id> --ttl-seconds <n>`.
 - `Settings.nora_hitl_signing_key` is non-empty.
@@ -60,5 +60,6 @@ Typed dict matching `MigrationResult`: `rolled_back`, `reason`, `pre_existing_of
 - `AutonomousMutationRejected` — missing / invalid / expired / kill-switched token, or signature mismatch. **Zero wire frames.**
 - `TargetFrequencyOutOfBand` — the radio cannot use the target frequency. The message states the radio's limit. Report it to the operator and ask for another frequency; do not choose one or retry with a new token. **Zero SET frames.**
 - `DeviceNotFoundError` — unknown `device_id`.
+- `AmbiguousDeviceError` — an IP was given and several devices share it. Ask the operator which `device_id` to use.
 - `CatalogNotFoundError` — missing catalog.
 - `NetworkUnreachableError` / `SnmpTimeoutError` — wire failure.

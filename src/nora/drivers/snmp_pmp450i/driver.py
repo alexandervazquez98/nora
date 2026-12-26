@@ -317,7 +317,7 @@ class Pmp450iSnmpDriver(Pmp450iDriver):
         # the mutable wrapper.
         if device.firmware == "(adhoc)" and hasattr(self._inventory, "update_firmware"):
             try:
-                self._inventory.update_firmware(device_id, str(parsed))
+                self._inventory.update_firmware(device.device_id, str(parsed))
             except Exception:  # pragma: no cover - best-effort write seam
                 # Tier-0 must always return the parsed `Version`; the
                 # operator can re-run `report_firmware` if the overlay

@@ -20,10 +20,12 @@ import pytest
 import yaml
 
 from nora.drivers.exceptions import (
+    AmbiguousDeviceError,
     DeviceNotFoundError,
     DuplicateDeviceError,
 )
 from nora.drivers.inventory import Device, Inventory
+from nora.drivers.mutable_inventory import MutableInventory
 
 
 def _write_inventory(path: Path, devices: list[dict[str, Any]]) -> Path:
@@ -295,3 +297,74 @@ def test_concurrent_registers_serialize_via_lock() -> None:
     assert len(wrapper.device_ids) == threads
     for idx in range(threads):
         assert f"adhoc-192-0-2-{idx:02d}-aaaaaa" in wrapper.device_ids
+
+
+# ---------------------------------------------------------------------------
+# Lookup by host — models often pass the radio's IP as ``device_id``.
+# ---------------------------------------------------------------------------
+
+
+def _yaml_device(device_id: str = "ap-7400-01", host: str = "192.0.2.10") -> Device:
+    return _sample_device(device_id).model_copy(update={"host": host, "firmware": "15.2.1"})
+
+
+def _base(*devices: Device) -> Inventory:
+    return Inventory(devices={d.device_id: d for d in devices})
+
+
+def test_get_by_host_returns_the_only_device_with_that_host() -> None:
+    ap = _yaml_device()
+    other = _yaml_device("ap-7400-02", "192.0.2.11")
+    assert _base(ap, other).get("192.0.2.10") == ap
+    assert MutableInventory(_base(ap, other)).get("192.0.2.10") == ap
+
+
+def test_get_by_host_finds_runtime_registered_device() -> None:
+    wrapper = MutableInventory(_empty_seed())
+    dev = _sample_device()
+    wrapper.register(dev)
+    assert wrapper.get("192.0.2.10") == dev
+
+
+def test_get_by_host_unknown_host_raises_device_not_found() -> None:
+    for inventory in (_base(_yaml_device()), MutableInventory(_base(_yaml_device()))):
+        with pytest.raises(DeviceNotFoundError) as exc_info:
+            inventory.get("192.0.2.1")  # prefix of a known host: never a partial match
+        assert str(exc_info.value) == "192.0.2.1"
+
+
+def test_get_by_host_shared_host_raises_and_lists_the_candidates() -> None:
+    """Two devices on one host (YAML + runtime): never pick one silently."""
+    wrapper = MutableInventory(_base(_yaml_device()))
+    wrapper.register(_sample_device())
+    with pytest.raises(AmbiguousDeviceError) as exc_info:
+        wrapper.get("192.0.2.10")
+    assert isinstance(exc_info.value, DeviceNotFoundError)
+    assert str(exc_info.value) == (
+        "192.0.2.10 matches several devices: adhoc-192-0-2-10-abcdef, ap-7400-01. "
+        "Ask the operator which device_id to use."
+    )
+    # The exact ids keep working.
+    assert wrapper.get("ap-7400-01").device_id == "ap-7400-01"
+
+    frozen = _base(_yaml_device("ap-a"), _yaml_device("ap-b"))
+    with pytest.raises(AmbiguousDeviceError):
+        frozen.get("192.0.2.10")
+
+
+def test_get_exact_device_id_wins_over_host() -> None:
+    """A device named like another device's host keeps resolving to itself."""
+    named_like_ip = _yaml_device("192.0.2.10", "192.0.2.99")
+    inventory = _base(_yaml_device(), named_like_ip)
+    assert inventory.get("192.0.2.10") == named_like_ip
+    assert MutableInventory(inventory).get("192.0.2.10") == named_like_ip
+
+
+def test_unregister_and_register_ignore_the_host() -> None:
+    """Only reads accept a host; mutators still need the exact device_id."""
+    wrapper = MutableInventory(_empty_seed())
+    wrapper.register(_sample_device())
+    with pytest.raises(DeviceNotFoundError):
+        wrapper.unregister("192.0.2.10")
+    wrapper.register(_sample_device("adhoc-192-0-2-10-fedcba"))
+    assert len(wrapper.device_ids) == 2

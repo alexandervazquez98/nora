@@ -16,7 +16,7 @@ The canonical entry point for typed RF telemetry. The legacy `@mcp.tool` that pr
 
 ## Prerequisites
 
-- `device_id` must resolve in `Inventory`.
+- `device_id` must resolve in `Inventory`. The radio's IP is accepted too, when exactly one device has it.
 - Catalog entry for `(vendor, model, firmware)` must include the radio-metrics OID branch.
 
 ## Inputs
@@ -32,5 +32,6 @@ The canonical entry point for typed RF telemetry. The legacy `@mcp.tool` that pr
 ## Failure modes
 
 - `DeviceNotFoundError` — unknown `device_id`.
+- `AmbiguousDeviceError` — an IP was given and several devices share it. Ask the operator which `device_id` to use.
 - `CatalogNotFoundError` — missing catalog.
 - `NetworkUnreachableError` / `SnmpTimeoutError` — wire failure.

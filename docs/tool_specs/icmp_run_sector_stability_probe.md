@@ -23,7 +23,7 @@ the operator can cancel via
 
 | Name | Type | Required | Default | Bounds | Description |
 |------|------|----------|---------|--------|-------------|
-| `device_id` | `string` | yes | — | Inventory device id of the AP | |
+| `device_id` | `string` | yes | — | Inventory device id of the AP, or its IP when exactly one device has it | |
 | `duration_seconds` | `int` | no | 600 | [60, 1800] | Probe duration in seconds |
 | `interval_seconds` | `float` | no | 1.0 | > 0 | Per-destination packet cadence |
 | `packet_size_bytes` | `int` | no | 64 | > 0 | ICMP payload size |

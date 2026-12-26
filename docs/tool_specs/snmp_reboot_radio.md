@@ -32,7 +32,7 @@ The tool emits exactly one `POST_INTERVENTION` intervention record per completio
 
 ## Prerequisites
 
-- `device_id` must resolve in `Inventory`.
+- `device_id` must resolve in `Inventory`. The radio's IP is accepted too, when exactly one device has it.
 - The catalog entry for `(vendor, model, firmware)` must include both `reboot` and `rebootIfRequired` OID names (catalog v2 ships both).
 - A valid `approval_token` produced by `nora hitl mint --operator-id <id> --ttl-seconds <n>`.
 - `Settings.nora_hitl_signing_key` is non-empty.
@@ -53,6 +53,7 @@ Typed dict matching `RebootResult`: `device_id`, `rebooted`, `reason`, `firmware
 
 - `AutonomousMutationRejected` — missing / invalid / expired / kill-switched token, or signature mismatch. **Zero wire frames.**
 - `DeviceNotFoundError` — unknown `device_id`.
+- `AmbiguousDeviceError` — an IP was given and several devices share it. Ask the operator which `device_id` to use.
 - `CatalogNotFoundError` — missing catalog.
 - `LookupError` — catalog entry missing `reboot` or `rebootIfRequired` OID names.
 - `NetworkUnreachableError` / `SnmpTimeoutError` — wire failure on the `rebootIfRequired` GET (helper default-fires to fail-closed: `reason='vote_unreadable_fail_closed'`).

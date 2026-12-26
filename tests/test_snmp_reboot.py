@@ -499,8 +499,9 @@ def test_reboot_missing_oid_raises_lookup_error(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("device_id", ["ap-7400-01", "192.0.2.10"], ids=["id", "ip"])
 def test_reboot_emits_post_reboot_intervention_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device_id: str
 ) -> None:
     """Every reboot path emits exactly one POST_INTERVENTION record.
 
@@ -538,7 +539,7 @@ def test_reboot_emits_post_reboot_intervention_record(
     valid_token = _mint_valid_token()
     reboot_mod.fetch_reboot(
         driver=driver,
-        device_id="ap-7400-01",
+        device_id=device_id,
         approval_token=valid_token,
         settings=settings,
     )
@@ -550,7 +551,7 @@ def test_reboot_emits_post_reboot_intervention_record(
     assert payload["stage"] == "POST_INTERVENTION"
     assert payload["target_ip"] == "192.0.2.10"
     assert payload["status"] == "COMPLETED"
-    assert "RF reboot of" in payload["record_name"]
+    assert payload["record_name"] == "RF reboot of ap-7400-01"
     assert payload["rebooted"] is True
 
 

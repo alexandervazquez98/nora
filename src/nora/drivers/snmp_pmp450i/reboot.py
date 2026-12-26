@@ -216,6 +216,7 @@ def fetch_reboot(
 
     # 2. Resolve device + catalog.
     device = driver._inventory.get(device_id)  # noqa: SLF001 — internal API
+    device_id = device.device_id  # the caller may have passed the host
     catalog = driver._catalog_registry.resolve(  # noqa: SLF001 — internal API
         (device.vendor, device.model, device.firmware)
     )

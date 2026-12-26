@@ -16,7 +16,7 @@ Pure read. Idempotent across repeated invocations.
 
 ## Prerequisites
 
-- `device_id` must resolve in `Inventory`.
+- `device_id` must resolve in `Inventory`. The radio's IP is accepted too, when exactly one device has it.
 - Catalog entry for `(vendor, model, firmware)` must include the frame-utilization OID branch.
 
 ## Inputs
@@ -32,5 +32,6 @@ Pure read. Idempotent across repeated invocations.
 ## Failure modes
 
 - `DeviceNotFoundError` — unknown `device_id`.
+- `AmbiguousDeviceError` — an IP was given and several devices share it. Ask the operator which `device_id` to use.
 - `CatalogNotFoundError` — missing catalog.
 - `NetworkUnreachableError` / `SnmpTimeoutError` — wire failure.
