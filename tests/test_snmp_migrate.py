@@ -2380,6 +2380,7 @@ def _migrate_radio(
     token: str | None = None,
     device_id: str = "ap-7400-01",
     records: list[dict[str, Any]] | None = None,
+    save: Any = None,
 ) -> dict[str, Any]:
     """Run ``fetch_migrate`` against ``radio``."""
     from nora.drivers.snmp_pmp450i import migrate as migrate_mod
@@ -2406,7 +2407,7 @@ def _migrate_radio(
             records.append(record)
         return {"status": "OK"}
 
-    monkeypatch.setattr(migrate_mod, "save_intervention_record", _save)
+    monkeypatch.setattr(migrate_mod, "save_intervention_record", save or _save)
     result: dict[str, Any] = migrate_mod.fetch_migrate(
         driver=driver,
         device_id=device_id,
@@ -2544,3 +2545,47 @@ def test_migrate_by_ip_keeps_the_token_and_band_guards(
             tmp_path, monkeypatch, radio=radio, target_mhz=3600.0, device_id="192.0.2.10"
         )
     assert radio._set_calls == []
+
+
+def test_migrate_reports_the_record_it_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the real writer, the result names the file that is on disk."""
+    from types import SimpleNamespace
+
+    from nora.intervention_writer.writer import save_intervention_record
+
+    records_dir = tmp_path / "records"
+    result = _migrate_radio(
+        tmp_path,
+        monkeypatch,
+        radio=_radio(4_920_000, 5),
+        target_mhz=4940.0,
+        save=lambda _settings, payload: save_intervention_record(
+            SimpleNamespace(nora_interventions_dir=records_dir),  # type: ignore[arg-type]
+            payload,
+        ),
+    )
+    assert result["record_saved"] is True
+    assert [p.stem for p in records_dir.glob("*.json")] == [result["record_id"]]
+
+
+def _raise_on_save(_settings: Any, _payload: dict[str, Any]) -> dict[str, Any]:
+    raise RuntimeError("disk gone")
+
+
+@pytest.mark.parametrize(
+    "save",
+    [lambda _settings, _payload: {"status": "WRITE_ERROR"}, _raise_on_save],
+    ids=["status", "exception"],
+)
+def test_migrate_reports_when_the_record_was_not_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, save: Any
+) -> None:
+    """A failed save never hides the migration, and is never reported as saved."""
+    radio = _radio(4_920_000, 5)
+    result = _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4940.0, save=save)
+    assert result["rolled_back"] is False
+    assert radio._set_calls == [f"{_CARRIER_OID}=4940000"]
+    assert result["record_saved"] is False
+    assert result["record_id"] is None

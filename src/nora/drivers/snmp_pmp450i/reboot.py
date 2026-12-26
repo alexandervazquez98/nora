@@ -122,6 +122,9 @@ class RebootResult(BaseModel):
     * ``hitl_required`` — always ``True`` (Tier-2 invariant). Kept
       on the result so the orchestrator can confirm without
       re-reading the spec.
+    * ``record_saved`` — whether the tool's own intervention record was
+      written. A failed save does not undo the reboot.
+    * ``record_id`` — id of that record; ``None`` when it was not saved.
 
     The ``dry_run`` / ``would_set`` contract seam mirrors the
     ``MigrationResult`` contract in :mod:`nora.drivers.snmp_pmp450i.migrate`.
@@ -138,6 +141,8 @@ class RebootResult(BaseModel):
     set_calls: list[str] = Field(default_factory=list)
     expected_recovery_seconds: int = 120
     hitl_required: bool = True
+    record_saved: bool = False
+    record_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -358,6 +363,7 @@ def fetch_reboot(
         f"firmware_vote={result.firmware_vote}; "
         f"would_set={result.would_set!r}; set_calls={result.set_calls!r}"
     )
+    save_status: dict[str, Any] = {}
     try:
         if settings is None:
             raise RuntimeError("reboot.fetch_reboot requires an explicit Settings instance")
@@ -392,7 +398,7 @@ def fetch_reboot(
         # rejections (e.g. ``INVALID_PAYLOAD`` from a typo'd ``stage``
         # literal, issue #89) become visible in operator logs instead
         # of being swallowed by the surrounding try/except.
-        if isinstance(save_status, dict) and save_status.get("status") != "OK":
+        if save_status.get("status") != "OK":
             logger.warning(
                 "reboot: save_intervention_record returned non-OK status for device=%s: %s",
                 device_id,
@@ -401,7 +407,12 @@ def fetch_reboot(
     except Exception:  # pragma: no cover - writer has its own status codes
         logger.exception("reboot: save_intervention_record failed for device=%s", device_id)
 
-    return result.model_dump(mode="json")
+    return result.model_copy(
+        update={
+            "record_saved": save_status.get("status") == "OK",
+            "record_id": save_status.get("intervention_id"),
+        }
+    ).model_dump(mode="json")
 
 
 __all__ = [

@@ -612,3 +612,48 @@ def test_fetch_reboot_intervention_record_payload_validates_against_model(
     # Issue #89: the payload MUST validate cleanly against the model.
     # This is exactly what save_intervention_record does internally.
     InterventionMemoryRecord.model_validate(captured[0])
+
+
+@pytest.mark.parametrize("vote", [0, 1], ids=["not-required", "rebooted"])
+@pytest.mark.parametrize(
+    ("save_status", "saved", "record_id"),
+    [
+        ({"status": "OK", "intervention_id": "INT-REBOOT-1"}, True, "INT-REBOOT-1"),
+        ({"status": "WRITE_ERROR"}, False, None),
+        (None, False, None),  # the writer raises
+    ],
+    ids=["saved", "status", "exception"],
+)
+def test_reboot_reports_whether_the_record_was_saved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    vote: int,
+    save_status: dict[str, Any] | None,
+    saved: bool,
+    record_id: str | None,
+) -> None:
+    """The outcome of the save is reported and never changes the reboot result."""
+    from nora.drivers.snmp_pmp450i import reboot as reboot_mod
+
+    def save(_settings: Any, _payload: dict[str, Any]) -> dict[str, Any]:
+        if save_status is None:
+            raise RuntimeError("disk gone")
+        return save_status
+
+    monkeypatch.setattr(reboot_mod, "save_intervention_record", save)
+    settings = _settings_with_signing_key()
+    driver = _build_driver(
+        inventory=_build_inventory(tmp_path),
+        registry=_build_catalog(firmware="15.2.1"),
+        canned=_FakeSnmpClient(values={"1.3.6.1.4.1.161.19.3.3.3.4.0": vote}),
+        settings=settings,
+    )
+    result = reboot_mod.fetch_reboot(
+        driver=driver,
+        device_id="ap-7400-01",
+        approval_token=_mint_valid_token(),
+        settings=settings,
+    )
+    assert result["rebooted"] is bool(vote)
+    assert result["record_saved"] is saved
+    assert result["record_id"] == record_id

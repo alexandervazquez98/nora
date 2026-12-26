@@ -138,6 +138,9 @@ class MigrationResult(BaseModel):
       instead of the inventory. ``0`` when no overrides were
       supplied or none matched (operator decision 2026-09-19;
       resolution order: IP first, then LUID, then inventory).
+    * ``record_saved`` — whether the tool's own intervention record was
+      written. A failed save does not undo the migration.
+    * ``record_id`` — id of that record; ``None`` when it was not saved.
 
     The ``dry_run`` / ``would_set`` contract seam (issue #80, PR #80
     follow-up): when the SNMP client lacks the ``set`` verb — e.g. a
@@ -179,6 +182,8 @@ class MigrationResult(BaseModel):
     # inventory. Aggregated from
     # ``SmPreFlightResult.community_source`` in ``fetch_migrate``.
     sm_community_overrides_used: int = 0
+    record_saved: bool = False
+    record_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -1256,6 +1261,7 @@ def fetch_migrate(
                 f"reboot_required={reboot_required}"
             )
         )
+        save_status: dict[str, Any] = {}
         try:
             if settings is None:
                 raise RuntimeError("migrate.fetch_migrate requires an explicit Settings instance")
@@ -1300,7 +1306,7 @@ def fetch_migrate(
             # rejections (e.g. ``INVALID_PAYLOAD`` from a typo'd ``stage``
             # literal, issue #89) become visible in operator logs instead
             # of being swallowed by the surrounding try/except.
-            if isinstance(save_status, dict) and save_status.get("status") != "OK":
+            if save_status.get("status") != "OK":
                 logger.warning(
                     "migrate: save_intervention_record returned non-OK status for device=%s: %s",
                     device_id,
@@ -1326,6 +1332,8 @@ def fetch_migrate(
             # ``sm_communities`` map instead of the inventory. ``0``
             # when no overrides were supplied or none matched.
             sm_community_overrides_used=override_count,
+            record_saved=save_status.get("status") == "OK",
+            record_id=save_status.get("intervention_id"),
         ).model_dump(mode="json")
     finally:
         try:

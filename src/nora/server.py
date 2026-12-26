@@ -440,6 +440,9 @@ def snmp_migrate_radio_frequency(
     ``online_active_migrated``, ``active_degraded_migrated``,
     ``target_frequency_mhz``, ``device_id``, and — when per-SM
     community overrides were supplied — ``sm_community_overrides_used``.
+    ``record_saved`` and ``record_id`` tell whether this tool saved its
+    own intervention record; that record does not carry the operator's
+    ticket.
 
     Per `pmp450i-radio-tools/spec.md` sub-cluster 3 requirements
     "Approval Token Contract", "Rollback Watchdog With Timeout",
@@ -753,6 +756,9 @@ def snmp_reboot_radio(
     Returns a :class:`RebootResult` carrying ``rebooted``, ``reason``,
     ``firmware_vote``, ``dry_run``, ``would_set``, ``set_calls``,
     ``expected_recovery_seconds``, and ``hitl_required``.
+    ``record_saved`` and ``record_id`` tell whether this tool saved its
+    own intervention record; that record does not carry the operator's
+    ticket.
 
     Per `odd/tasks/multi-community-migration-and-band-reboot.md` WU-C:
     the helper reads the radio's ``rebootIfRequired`` OID
