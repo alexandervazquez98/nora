@@ -705,13 +705,20 @@ def hitl_mint_token(
     that want CLI-only minting set `NORA_HITL_ADMIN_ENABLED=false`.
 
     Raises:
-        AutonomousMutationRejected: missing or empty
-            `nora_hitl_signing_key`. The literal message is the
-            contract seam (mirrors `verify_approval_token`).
+        AutonomousMutationRejected: the tool is disabled, or
+            `nora_hitl_signing_key` is missing or empty. For the key,
+            the literal message is the contract seam (mirrors
+            `verify_approval_token`).
     """
+    from nora.drivers.exceptions import AutonomousMutationRejected
     from nora.hitl.tokens import mint_token
 
     settings = get_runtime_state()
+    if not settings.nora_hitl_admin_enabled:
+        raise AutonomousMutationRejected(
+            "hitl_mint_token is disabled on this server; no token was created. "
+            "Ask the operator for a token created with `nora hitl mint`."
+        )
     signing_key = settings.nora_hitl_signing_key
     effective_ttl = ttl_seconds if ttl_seconds is not None else settings.nora_hitl_token_ttl_seconds
     token = mint_token(
@@ -1107,6 +1114,7 @@ _EXPOSED_PROMPTS: tuple[str, ...] = (
     "icmp_get_sector_stability_progress",  # Issue #61 / PR1 — ICMP progress poll.
     "icmp_cancel_sector_stability_probe",  # Issue #61 / PR1 — ICMP cancel.
     "register_device",
+    "hitl_mint_token",
 )
 
 
@@ -1197,6 +1205,12 @@ def _save_intervention_record_spec() -> str:
 def _search_intervention_history_spec() -> str:
     """Tool spec for search_intervention_history (Tier 1)."""
     return get_prompt_registry().render("search_intervention_history")
+
+
+@mcp.prompt(name="hitl_mint_token")
+def _hitl_mint_token_spec() -> str:
+    """Tool spec for hitl_mint_token (Tier 2)."""
+    return get_prompt_registry().render("hitl_mint_token")
 
 
 @mcp.prompt(name="register_device")
@@ -1379,10 +1393,7 @@ _ALLOWED_UNCATALOGUED_TOOLS: frozenset[str] = frozenset(
         # SNMP-backed operator (no OID catalog will ever cover it —
         # it consumes `Settings.nora_hitl_signing_key`, not the
         # PMP 450i OID catalog). Allow-list entry keeps the
-        # boot-time tool-registration guard green until a follow-up
-        # change re-examines whether the tool warrants catalog
-        # coverage. See the deferred-tier-classification note near
-        # `_EXPECTED_TOOL_TIERS` for the related follow-up.
+        # boot-time tool-registration guard green.
         "hitl_mint_token",
         # PR #73 review follow-up — meta-tool: spec lookup bridge.
         # The `nora_get_tool_spec` tool exposes the in-memory
@@ -1500,13 +1511,6 @@ def verify_tools_are_catalogued(
 
 # Tool name -> expected tier. Mirrors the verbatim table in
 # `openspec/changes/2026-09-15-3tier-tool-governance/specs/tool-service-impact-tiers/spec.md`.
-#
-# NOTE: `hitl_mint_token` (WU-4 / PR #44) is intentionally NOT
-# in _EXPECTED_TOOL_TIERS for this PR. A future change must:
-# (a) classify it as Tier 2 (it issues HMAC-signed tokens that
-# grant mutation authority),
-# (b) add a docs/tool_specs/hitl_mint_token.md file against
-# the ADR-4 frozen schema.
 _EXPECTED_TOOL_TIERS: dict[str, int] = {
     # Tier 0 — Passive Telemetry (8)
     "snmp_get_ap_summary": 0,
@@ -1519,7 +1523,7 @@ _EXPECTED_TOOL_TIERS: dict[str, int] = {
     "correlate_sector_interference": 0,
     # Tier 1 — Potentially Disruptive (1)
     "snmp_run_spectrum_analysis": 1,
-    # Tier 2 — Service-Affecting Mutations (3)
+    # Tier 2 — Service-Affecting Mutations (4)
     "snmp_migrate_radio_frequency": 2,
     "save_intervention_record": 2,
     # WU-C (feat/multi-community-band-reboot) — reboot is
@@ -1528,6 +1532,8 @@ _EXPECTED_TOOL_TIERS: dict[str, int] = {
     # impact is identical: the radio drops all subscribers during
     # the reboot cycle. Two HITL tokens in the band-crossing flow.
     "snmp_reboot_radio": 2,
+    # Issues the tokens that authorise the mutations above.
+    "hitl_mint_token": 2,
     # `register_device` (issue #42) is intentionally NOT in this table
     # for now — its dedicated `docs/tool_specs/register_device.md` lands
     # in a follow-up change. The guard's "expected_tier is None" branch

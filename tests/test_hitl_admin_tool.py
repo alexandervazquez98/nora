@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
+import pytest
 from pydantic import SecretStr
 
 # ---------------------------------------------------------------------------
@@ -290,3 +291,69 @@ def test_settings_hitl_admin_enabled_respects_env_var() -> None:
         f"NORA_HITL_ADMIN_ENABLED=false MUST round-trip to False; "
         f"got {settings.nora_hitl_admin_enabled!r}"
     )
+
+
+def test_disabled_mint_tool_creates_no_token() -> None:
+    """With the setting off, the tool refuses and says where a token comes from."""
+    import asyncio
+
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    from nora import server as server_mod
+    from nora.config import Settings
+
+    server_mod.set_runtime_state(
+        Settings(
+            _env_file=None,
+            _env_file_encoding=None,
+            nora_hitl_signing_key=SecretStr("wrapper-key"),
+            nora_hitl_admin_enabled=False,
+        )
+    )
+
+    async def _call() -> None:
+        async with Client(server_mod.mcp) as client:
+            await client.call_tool("hitl_mint_token", {"operator_id": "alice"})
+
+    with pytest.raises(ToolError) as exc_info:
+        asyncio.run(_call())
+    message = str(exc_info.value)
+    assert "hitl_mint_token is disabled on this server; no token was created" in message
+    assert "Ask the operator for a token created with `nora hitl mint`" in message
+    assert "signature" not in message
+
+
+def test_cli_mint_still_works_when_the_tool_is_disabled(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The setting closes the chat path only; operators keep the CLI."""
+    import argparse
+
+    from nora.__main__ import _dispatch_hitl_mint
+
+    monkeypatch.setenv("NORA_HITL_ADMIN_ENABLED", "false")
+    monkeypatch.setenv("NORA_HITL_SIGNING_KEY", "cli-key")
+    assert _dispatch_hitl_mint(argparse.Namespace(operator_id="alice", ttl_seconds=60)) == 0
+    assert json.loads(capsys.readouterr().out)["operator_id"] == "alice"
+
+
+def test_mint_tool_spec_is_available_at_runtime() -> None:
+    """The prompt requires reading a tool's spec before calling it."""
+    import asyncio
+
+    from fastmcp import Client
+
+    from nora import server as server_mod
+    from nora.config import Settings
+    from nora.prompts.registry import PromptRegistry
+
+    settings = Settings(_env_file=None, _env_file_encoding=None)
+    server_mod.set_prompt_registry(PromptRegistry.from_settings(settings))
+
+    async def _call() -> str:
+        async with Client(server_mod.mcp) as client:
+            result = await client.call_tool("nora_get_tool_spec", {"name": "hitl_mint_token"})
+            return str(result.data)
+
+    assert "operator_id" in asyncio.run(_call())

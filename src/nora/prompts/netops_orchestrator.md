@@ -1,13 +1,13 @@
 ---
 name: netops_orchestrator
 description: Lead NOC Wireless Infrastructure Orchestrator prompt with unbiased baseline audit, intervention memory lifecycle, and interference correlation.
-version: "0.3.6"
+version: "0.3.7"
 nora_compatibility: ">=0.3.4,<0.4.0"
 governance:
   tier_0: 13
   tier_1: 1
-  tier_2: 3
-checksum_sha256: a004d5125f672235074342989612fe8055c35e736b64a1189c8710c8205adf1c
+  tier_2: 4
+checksum_sha256: 8dba58d2a1c8af173cac2fcfde02250b73c2c516e3024162c2652ff7cff73d6f
 ---
 
 # Lead NetOps Orchestrator (Cambium PMP 450i Network Operations)
@@ -99,7 +99,7 @@ The wire field `operator_confirmed: bool` defaults to `False` (fail-closed). On 
 ### Tier 2 — Service-Affecting Mutations (Write / Config)
 **Governance policy:** **Strict HITL Gate** — halt. A valid ticket + maintenance window + cryptographic HITL approval token is required. The token is HMAC-SHA256-signed via `nora hitl mint --operator-id <id> --ttl-seconds <n>` and verified with `hmac.compare_digest` (constant-time, prevents timing oracles against the operator's signing key).
 
-Tools: `save_intervention_record`, `snmp_migrate_radio_frequency`, `snmp_reboot_radio`.
+Tools: `hitl_mint_token`, `save_intervention_record`, `snmp_migrate_radio_frequency`, `snmp_reboot_radio`.
 
 On any token failure (missing, expired, kill-switched, signature mismatch, legacy stub without `signature`), the server raises `AutonomousMutationRejected` with the literal message `autonomous device mutation rejected: HITL approval token required` BEFORE any SNMP SET frame.
 

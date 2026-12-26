@@ -81,6 +81,7 @@ Strict HITL Gate — halt. Valid ticket + maintenance window + cryptographic HIT
 
 | Tool | Spec |
 |------|------|
+| `hitl_mint_token` | [hitl_mint_token.md](./hitl_mint_token.md) |
 | `save_intervention_record` | [save_intervention_record.md](./save_intervention_record.md) |
 | `snmp_migrate_radio_frequency` | [snmp_migrate_radio_frequency.md](./snmp_migrate_radio_frequency.md) |
 | `snmp_reboot_radio` | [snmp_reboot_radio.md](./snmp_reboot_radio.md) |
