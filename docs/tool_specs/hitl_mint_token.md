@@ -26,7 +26,7 @@ Use it only when all of these are true:
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `operator_id` | `string` | yes | Identifier of the person who approved the action. |
-| `ttl_seconds` | `integer` | no | Token lifetime in seconds. Default `900` (15 minutes). |
+| `ttl_seconds` | `integer` | no | Token lifetime in seconds. Omit it to use the server's lifetime (15 minutes unless the operator changed it), which is also the maximum: a longer value is shortened. |
 
 ## Outputs
 
@@ -39,4 +39,6 @@ Each token authorizes one migration or one reboot. A reboot after a migration ne
 No token is created when the call fails.
 
 - `hitl_mint_token is disabled on this server` — ask the operator for a token created with `nora hitl mint`. Operators control this with `NORA_HITL_ADMIN_ENABLED`.
+- `Approval tokens are turned off on this server` — the operator set `NORA_HITL_TOKEN_TTL_SECONDS=0`. Report it to the operator.
+- `ttl_seconds must be greater than 0` — omit the parameter.
 - `HITL approval token required` — the server has no signing key (`NORA_HITL_SIGNING_KEY`). Report it to the operator.
