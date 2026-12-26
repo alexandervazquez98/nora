@@ -480,6 +480,21 @@ that out, rotate `NORA_HITL_SIGNING_KEY` when you restart. For the same
 reason, do not share one key between NORA instances: each would accept
 the same token.
 
+### Allow or block token creation from chat
+
+By default, the model can create approval tokens with the
+`hitl_mint_token` tool, so operators without terminal access can work
+from chat. NORA cannot check that a person approved the action.
+
+To require a token created by a person, set
+`NORA_HITL_ADMIN_ENABLED=false` and restart NORA. The tool stays visible
+but refuses every call; `nora hitl mint` keeps working.
+
+Tokens created from chat before the restart stay valid until they
+expire. To cancel them, also change `NORA_HITL_SIGNING_KEY`; this
+cancels every token signed with the old key, including those created
+with `nora hitl mint`.
+
 ### `nora hitl mint` — operator-facing CLI
 
 ```bash
@@ -506,7 +521,7 @@ tier and the clearance / HITL protocol for each.
 |------|----------|--------|-------|
 | 0 | Passive Telemetry (Read-Only) | Direct execution | 8 tools (AP summary, SM table, radio metrics, frame util, SM diagnostics, intervention history search, device lifecycle, sector correlation) + 4 ICMP stability probe tools (`icmp_run_sector_stability_probe`, `icmp_get_sector_stability_progress`, `icmp_cancel_sector_stability_probe`, `icmp_list_probe_runs`) |
 | 1 | Potentially Disruptive / Active Telemetry | Pause & Clearance Gate (`operator_confirmed=True`) | 1 tool (`snmp_run_spectrum_analysis`) |
-| 2 | Service-Affecting Mutations (Write / Config) | Strict HITL Gate (`approval_token` + HMAC verification + make-before-break) | 2 tools (`snmp_migrate_radio_frequency`, `save_intervention_record`) |
+| 2 | Service-Affecting Mutations (Write / Config) | Strict HITL Gate (`approval_token` + HMAC verification + make-before-break) | 4 tools (`snmp_migrate_radio_frequency`, `snmp_reboot_radio`, `save_intervention_record`, `hitl_mint_token`). Only the migration and the reboot check `approval_token` |
 
 The boot sequence loads both the packaged prompts directory
 (`src/nora/prompts/`) AND the tool-spec directory
