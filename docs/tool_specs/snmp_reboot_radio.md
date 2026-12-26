@@ -29,6 +29,8 @@ The tool emits exactly one `POST_INTERVENTION` intervention record per completio
 - The signing key is sourced from `Settings.nora_hitl_signing_key: SecretStr` — lazy fail-closed when empty.
 - Legacy stub tokens (no `signature` field) FAIL verification with `AutonomousMutationRejected`.
 - The literal error message `autonomous device mutation rejected: HITL approval token required` is the contract seam.
+- **Single use.** The token is spent right before the reboot command. Using it again, in this or another tool, fails with `HITL approval token already used`. Ask the operator for a new approval; never mint one without it.
+- It is not spent when the firmware says no reboot is needed, or in a dry run.
 
 ## Prerequisites
 
@@ -53,7 +55,7 @@ Typed dict matching `RebootResult`: `device_id`, `rebooted`, `reason`, `firmware
 
 ## Failure modes
 
-- `AutonomousMutationRejected` — missing / invalid / expired / kill-switched token, or signature mismatch. **Zero wire frames.**
+- `AutonomousMutationRejected` — missing / invalid / expired / already used / kill-switched token, or signature mismatch. **Zero SET frames.**
 - `DeviceNotFoundError` — unknown `device_id`.
 - `AmbiguousDeviceError` — an IP was given and several devices share it. Ask the operator which `device_id` to use.
 - `CatalogNotFoundError` — missing catalog.

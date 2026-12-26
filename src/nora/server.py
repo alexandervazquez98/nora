@@ -784,8 +784,8 @@ def snmp_reboot_radio(
     Per WU-A (`snmp_migrate_radio_frequency` pre-flight): the
     orchestrator MUST mint a fresh HITL token for this tool after
     every successful migration that returned
-    ``band_crossing=True``. Reusing the migration token is rejected
-    — the verifier treats the token as single-use.
+    ``band_crossing=True``. Each token authorises one mutation, so the
+    migration token is rejected here.
 
     Returns:
         A dict matching the :class:`RebootResult` schema.

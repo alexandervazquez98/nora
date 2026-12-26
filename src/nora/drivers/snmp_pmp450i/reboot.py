@@ -60,7 +60,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from nora.hitl.tokens import verify_approval_token
+from nora.hitl.tokens import consume_approval_token, verify_approval_token
 from nora.intervention_writer.writer import save_intervention_record
 
 if TYPE_CHECKING:
@@ -217,7 +217,7 @@ def fetch_reboot(
     # 1. HITL gate — fires FIRST. The signing key is sourced from
     # `Settings.nora_hitl_signing_key`; lazy fail-closed if empty.
     signing_key = getattr(settings, "nora_hitl_signing_key", None) if settings is not None else None
-    verify_approval_token(approval_token, signing_key=signing_key)
+    approval = verify_approval_token(approval_token, signing_key=signing_key)
 
     # 2. Resolve device + catalog.
     device = driver._inventory.get(device_id)  # noqa: SLF001 — internal API
@@ -290,6 +290,7 @@ def fetch_reboot(
         # ``_writable_client_factory`` above.
         has_set = hasattr(client, "set")
         if has_set:
+            consume_approval_token(approval)
             set_calls: list[str] = []
             try:
                 # Per the 25.x MIB: fullReboot(2) on 450i hardware

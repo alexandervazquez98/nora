@@ -406,6 +406,10 @@ def test_reboot_dry_run_when_client_lacks_apply_oid(
     )
 
     assert result["rebooted"] is True
+    # A dry run changes nothing, so the approval is still valid.
+    from nora.hitl.tokens import verify_approval_token
+
+    verify_approval_token(valid_token, signing_key=settings.nora_hitl_signing_key)
     assert result["dry_run"] is True
     # Pydantic serialises tuples as lists via ``model_dump(mode="json")``.
     assert result["would_set"] == [["1.3.6.1.4.1.161.19.3.3.3.2.0", 2]], (
@@ -657,3 +661,57 @@ def test_reboot_reports_whether_the_record_was_saved(
     assert result["rebooted"] is bool(vote)
     assert result["record_saved"] is saved
     assert result["record_id"] == record_id
+
+
+def test_reboot_spends_the_token_only_when_it_reboots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nora.drivers.exceptions import AutonomousMutationRejected
+    from nora.drivers.snmp_pmp450i import reboot as reboot_mod
+
+    monkeypatch.setattr(reboot_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
+    settings = _settings_with_signing_key()
+    token = _mint_valid_token()
+
+    def reboot(vote: int) -> tuple[dict[str, Any], _FakeSnmpClient]:
+        radio = _FakeSnmpClient(values={"1.3.6.1.4.1.161.19.3.3.3.4.0": vote})
+        driver = _build_driver(
+            inventory=_build_inventory(tmp_path),
+            registry=_build_catalog(firmware="15.2.1"),
+            canned=radio,
+            settings=settings,
+        )
+        result = reboot_mod.fetch_reboot(
+            driver=driver, device_id="ap-7400-01", approval_token=token, settings=settings
+        )
+        return result, radio
+
+    assert reboot(0)[0]["rebooted"] is False  # firmware says no: the approval is kept
+    result, radio = reboot(1)
+    assert result["rebooted"] is True
+    assert len(radio._set_calls) == 1
+    with pytest.raises(AutonomousMutationRejected, match="already used"):
+        reboot(1)
+
+
+def test_reboot_rejects_a_token_already_spent_elsewhere(tmp_path: Path) -> None:
+    """The approval of a migration cannot also authorise the reboot."""
+    from nora.drivers.exceptions import AutonomousMutationRejected
+    from nora.drivers.snmp_pmp450i import reboot as reboot_mod
+    from nora.hitl.tokens import consume_approval_token, verify_approval_token
+
+    settings = _settings_with_signing_key()
+    token = _mint_valid_token()
+    consume_approval_token(verify_approval_token(token, signing_key=settings.nora_hitl_signing_key))
+    radio = _FakeSnmpClient(values={"1.3.6.1.4.1.161.19.3.3.3.4.0": 1})
+    driver = _build_driver(
+        inventory=_build_inventory(tmp_path),
+        registry=_build_catalog(firmware="15.2.1"),
+        canned=radio,
+        settings=settings,
+    )
+    with pytest.raises(AutonomousMutationRejected, match="already used"):
+        reboot_mod.fetch_reboot(
+            driver=driver, device_id="ap-7400-01", approval_token=token, settings=settings
+        )
+    assert radio._set_calls == []
