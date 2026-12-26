@@ -87,7 +87,7 @@ A new `@mcp.tool register_device(host: str, community: str, validate: bool = Tru
 
 ### Requirement: Orchestrator Prompt Fallback For Ad-Hoc IPv4
 
-`src/nora/prompts/netops_orchestrator.md` §4 Step 4 SHALL contain a fallback clause instructing the orchestrator: when `device_id` looks like an IPv4 literal AND `Inventory.get` raises `DeviceNotFoundError`, the orchestrator calls `register_device(host=<ipv4>, community=<operator-provided>)` instead of asking for a `device_id`. The clause SHALL reference the reachability validation contract (`sysDescr` GET) and SHALL NOT instruct the orchestrator to echo the community string back to the operator. (Test method: regex match against `src/nora/prompts/netops_orchestrator.md` file content; prompt tests are content-based, not behavioural.)
+`src/nora/prompts/netops_orchestrator.md` §4 Step 4 SHALL contain a fallback clause instructing the orchestrator: it uses the device name or IP given by the operator as `device_id`, and calls `register_device` only after a tool raises `DeviceNotFoundError`, with the community the operator provided for that radio. If the operator did not provide one, the clause SHALL tell the orchestrator to ask for it and stop, and SHALL NOT tell it to avoid asking. The clause SHALL reference the reachability validation contract (`sysDescr` GET) and SHALL NOT instruct the orchestrator to echo the community string back to the operator. (Test method: regex match against `src/nora/prompts/netops_orchestrator.md` file content; prompt tests are content-based, not behavioural.)
 
 #### Scenario: prompt contains the register_device fallback clause
 
@@ -106,6 +106,12 @@ A new `@mcp.tool register_device(host: str, community: str, validate: bool = Tru
 - GIVEN the §4 fallback clause content
 - WHEN a regex scan looks for `echo` followed by `community` within §4 (case-insensitive)
 - THEN zero matches exist
+
+#### Scenario: prompt asks for a missing community
+
+- GIVEN the §4 fallback clause content
+- WHEN the operator did not provide the community of an unregistered radio
+- THEN the clause instructs the orchestrator to ask for it and stop, and never to guess one
 
 ### Requirement: `data/devices.yaml` Gitignore
 

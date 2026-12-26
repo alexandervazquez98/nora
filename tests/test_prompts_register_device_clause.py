@@ -61,3 +61,10 @@ def test_does_not_instruct_orchestrator_to_echo_community() -> None:
     assert matches == [], (
         f"§4 must NOT instruct the orchestrator to echo the community string; found: {matches!r}"
     )
+
+
+def test_asks_for_a_missing_community_instead_of_guessing() -> None:
+    """§4 tells the model to ask for a missing community, never to avoid asking."""
+    body = " ".join(_section_4_text().split())
+    assert "Do NOT ask the operator for the community" not in body
+    assert "If the operator did not give it, ask for it and stop" in body
