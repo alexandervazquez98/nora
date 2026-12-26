@@ -47,7 +47,9 @@ The tool emits exactly one `POST_INTERVENTION` intervention record per completio
 
 ## Outputs
 
-Typed dict matching `RebootResult`: `device_id`, `rebooted`, `reason`, `firmware_vote`, `dry_run`, `would_set`, `set_calls`, `expected_recovery_seconds`, `hitl_required`.
+Typed dict matching `RebootResult`: `device_id`, `rebooted`, `reason`, `firmware_vote`, `dry_run`, `would_set`, `set_calls`, `expected_recovery_seconds`, `hitl_required`, `record_saved`, `record_id`.
+
+`record_saved` (bool) and `record_id` (string or null) tell whether the tool wrote its own intervention record. Report it as saved only when `record_saved` is `true`; a failed save does not undo the reboot. This record uses the fixed ticket `REBOOT-7400`, not the operator's.
 
 ## Failure modes
 

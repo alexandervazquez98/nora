@@ -49,7 +49,9 @@ Before the community pre-flight and the HITL gate, the server reads the radio's 
 
 ## Outputs
 
-Typed dict matching `MigrationResult`: `rolled_back`, `reason`, `pre_existing_offline_excluded`, `online_active_migrated`, `active_degraded_migrated`, `target_frequency_mhz`, `device_id`, `sm_community_overrides_used`, `band_crossing`, `reboot_required`.
+Typed dict matching `MigrationResult`: `rolled_back`, `reason`, `pre_existing_offline_excluded`, `online_active_migrated`, `active_degraded_migrated`, `target_frequency_mhz`, `device_id`, `sm_community_overrides_used`, `band_crossing`, `reboot_required`, `record_saved`, `record_id`.
+
+`record_saved` (bool) and `record_id` (string or null) tell whether the tool wrote its own intervention record. Report it as saved only when `record_saved` is `true`; a failed save does not undo the migration. This record uses the fixed ticket `MIGRATE-7400`, not the operator's.
 
 `reboot_required` (bool) indicates whether the AP requires a reboot for the new carrier frequency to take effect, evaluated from the hardware's authoritative `rebootIfRequired` OID and/or the `band_crossing` detector. When `True`, the orchestrator must request operator authorization and invoke `snmp_reboot_radio`.
 
