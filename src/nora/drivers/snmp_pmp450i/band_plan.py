@@ -174,10 +174,10 @@ def read_radio_band_enum(client: "SnmpClient", band_oid: str) -> str | int | Non
     return None
 
 
-def allowed_target_range(
+def out_of_band_reason(
     *, band_enum: int | str | None, carrier_mhz: float | None, target_mhz: float
 ) -> str | None:
-    """Describe the allowed range when the radio cannot tune ``target_mhz``.
+    """Explain why the radio cannot tune ``target_mhz``.
 
     3 GHz radios and the other PMP 450i radios are different hardware, so
     a migration can never move between them. A radio counts as 3 GHz when
@@ -185,8 +185,8 @@ def allowed_target_range(
     Moves between 4.9 and 5 GHz stay allowed.
 
     Returns:
-        A readable description of the allowed frequencies when the target
-        is rejected. ``None`` when the target is acceptable, or when
+        A sentence stating the radio's limit when the target is
+        rejected. ``None`` when the target is acceptable, or when
         neither the band nor the carrier identifies the radio.
     """
     band_3ghz = _range_for_band("3500")
@@ -196,9 +196,9 @@ def allowed_target_range(
     carrier_is_3ghz = carrier_mhz is not None and low <= carrier_mhz <= high
     band_is_3ghz = band_enum is not None and _band_name_from_enum(band_enum) == "3500"
     if band_is_3ghz or carrier_is_3ghz:
-        return None if target_is_3ghz else f"{low}-{high} MHz"
+        return None if target_is_3ghz else f"this radio only works between {low:g} and {high:g} MHz"
     if carrier_mhz is not None and target_is_3ghz:
-        return f"outside {low}-{high} MHz"
+        return f"this radio cannot use {low:g} to {high:g} MHz"
     return None
 
 
@@ -234,7 +234,7 @@ def _is_band_crossing(current_mhz: float, target_mhz: float) -> bool:
 
 
 __all__ = [
-    "allowed_target_range",
+    "out_of_band_reason",
     "read_radio_band_enum",
     "_band_for_frequency",
     "_is_band_crossing",

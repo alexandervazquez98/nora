@@ -61,7 +61,7 @@ from nora.drivers.exceptions import (
 )
 from nora.drivers.snmp_pmp450i.band_plan import (
     _is_band_crossing,
-    allowed_target_range,
+    out_of_band_reason,
     read_radio_band_enum,
 )
 from nora.drivers.snmp_pmp450i.subscribers import (
@@ -810,12 +810,12 @@ def _reject_out_of_band_target(
             device_id,
         )
         return
-    allowed = allowed_target_range(
+    reason = out_of_band_reason(
         band_enum=band_enum, carrier_mhz=carrier_mhz, target_mhz=target_frequency_mhz
     )
-    if allowed is not None:
+    if reason is not None:
         raise TargetFrequencyOutOfBand(
-            device_id=device_id, target_frequency_mhz=target_frequency_mhz, allowed=allowed
+            device_id=device_id, target_frequency_mhz=target_frequency_mhz, reason=reason
         )
 
 

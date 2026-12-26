@@ -58,7 +58,7 @@ Typed dict matching `MigrationResult`: `rolled_back`, `reason`, `pre_existing_of
 ## Failure modes
 
 - `AutonomousMutationRejected` — missing / invalid / expired / kill-switched token, or signature mismatch. **Zero wire frames.**
-- `TargetFrequencyOutOfBand` — the radio cannot use the target frequency. Report the allowed range to the operator; do not retry with a new token. **Zero SET frames.**
+- `TargetFrequencyOutOfBand` — the radio cannot use the target frequency. The message states the radio's limit. Report it to the operator and ask for another frequency; do not choose one or retry with a new token. **Zero SET frames.**
 - `DeviceNotFoundError` — unknown `device_id`.
 - `CatalogNotFoundError` — missing catalog.
 - `NetworkUnreachableError` / `SnmpTimeoutError` — wire failure.
