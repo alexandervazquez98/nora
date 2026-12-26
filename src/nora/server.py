@@ -690,7 +690,7 @@ def register_device(host: str, community: str, validate: bool = True) -> dict[st
 @mcp.tool
 def hitl_mint_token(
     operator_id: str,
-    ttl_seconds: int = 900,
+    ttl_seconds: int | None = None,
 ) -> dict[str, Any]:
     """Mint a HMAC-signed HITL approval token (WU-4 / PR #44).
 
@@ -704,8 +704,13 @@ def hitl_mint_token(
     Default ON (`Settings.nora_hitl_admin_enabled = True`); deploys
     that want CLI-only minting set `NORA_HITL_ADMIN_ENABLED=false`.
 
+    `ttl_seconds` defaults to `NORA_HITL_TOKEN_TTL_SECONDS` (900), which
+    is also the maximum: a longer request is shortened to it.
+
     Raises:
-        AutonomousMutationRejected: the tool is disabled, or
+        ValueError: `ttl_seconds` is zero or negative.
+        AutonomousMutationRejected: the tool is disabled, approval tokens
+            are turned off (`NORA_HITL_TOKEN_TTL_SECONDS=0`), or
             `nora_hitl_signing_key` is missing or empty. For the key,
             the literal message is the contract seam (mirrors
             `verify_approval_token`).
@@ -719,8 +724,16 @@ def hitl_mint_token(
             "hitl_mint_token is disabled on this server; no token was created. "
             "Ask the operator for a token created with `nora hitl mint`."
         )
+    max_ttl = settings.nora_hitl_token_ttl_seconds
+    if max_ttl <= 0:
+        raise AutonomousMutationRejected(
+            "Approval tokens are turned off on this server; no token was created. "
+            "Report it to the operator."
+        )
+    if ttl_seconds is not None and ttl_seconds <= 0:
+        raise ValueError("ttl_seconds must be greater than 0; no token was created.")
     signing_key = settings.nora_hitl_signing_key
-    effective_ttl = ttl_seconds if ttl_seconds is not None else settings.nora_hitl_token_ttl_seconds
+    effective_ttl = max_ttl if ttl_seconds is None else min(ttl_seconds, max_ttl)
     token = mint_token(
         operator_id,
         ttl_seconds=effective_ttl,

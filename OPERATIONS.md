@@ -465,7 +465,10 @@ dual-verify window — every stub token raises
 The previous kill switch (`NORA_HITL_TOKEN_TTL_SECONDS=0`) remains
 effective as an operational backout: setting the env var to `0`
 rejects every token (legitimate or stub) at `verify_approval_token`
-time.
+time. Set it in the environment of the NORA process, for example through
+the systemd `EnvironmentFile`. A value that is only in a local `.env`
+file stops token creation, but tokens that already exist are still
+accepted.
 
 ### Single-use tokens
 
@@ -494,6 +497,10 @@ Tokens created from chat before the restart stay valid until they
 expire. To cancel them, also change `NORA_HITL_SIGNING_KEY`; this
 cancels every token signed with the old key, including those created
 with `nora hitl mint`.
+
+Tokens created from chat last `NORA_HITL_TOKEN_TTL_SECONDS` (900
+seconds by default) at most; NORA shortens longer requests. The CLI has
+no maximum.
 
 ### `nora hitl mint` — operator-facing CLI
 

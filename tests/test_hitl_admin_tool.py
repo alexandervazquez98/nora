@@ -357,3 +357,71 @@ def test_mint_tool_spec_is_available_at_runtime() -> None:
             return str(result.data)
 
     assert "operator_id" in asyncio.run(_call())
+
+
+def _mint_from_chat(configured_ttl: int, **arguments: object) -> dict[str, str]:
+    """Call the tool on a server whose configured token lifetime is ``configured_ttl``."""
+    import asyncio
+
+    from fastmcp import Client
+
+    from nora import server as server_mod
+    from nora.config import Settings
+
+    server_mod.set_runtime_state(
+        Settings(
+            _env_file=None,
+            _env_file_encoding=None,
+            nora_hitl_signing_key=SecretStr("wrapper-key"),
+            nora_hitl_token_ttl_seconds=configured_ttl,
+        )
+    )
+
+    async def _call() -> dict[str, str]:
+        async with Client(server_mod.mcp) as client:
+            result = await client.call_tool(
+                "hitl_mint_token", {"operator_id": "alice", **arguments}
+            )
+            return result.data  # type: ignore[no-any-return]
+
+    return asyncio.run(_call())
+
+
+@pytest.mark.parametrize(
+    ("configured", "arguments", "expected"),
+    [
+        (300, {}, 300),
+        (1800, {}, 1800),
+        (900, {"ttl_seconds": 60}, 60),
+        (900, {"ttl_seconds": 900}, 900),
+        (900, {"ttl_seconds": 901}, 900),
+        (900, {"ttl_seconds": 10**15}, 900),
+    ],
+)
+def test_mint_tool_lifetime_never_exceeds_the_configured_one(
+    configured: int, arguments: dict[str, int], expected: int
+) -> None:
+    """The setting is both the default and the maximum for tokens created from chat."""
+    envelope = _mint_from_chat(configured, **arguments)
+    lifetime = datetime.fromisoformat(envelope["expires_at"]) - datetime.fromisoformat(
+        envelope["issued_at"]
+    )
+    assert lifetime.total_seconds() == expected
+
+
+@pytest.mark.parametrize("requested", [0, -5])
+def test_mint_tool_rejects_a_lifetime_that_is_not_positive(requested: int) -> None:
+    """Such a token would already be expired, so the tool must not hand it out."""
+    from fastmcp.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="ttl_seconds must be greater than 0; no token was created"):
+        _mint_from_chat(900, ttl_seconds=requested)
+
+
+@pytest.mark.parametrize("arguments", [{}, {"ttl_seconds": 900}])
+def test_mint_tool_refuses_when_the_kill_switch_is_set(arguments: dict[str, int]) -> None:
+    """`NORA_HITL_TOKEN_TTL_SECONDS=0` rejects every token, so creating one is misleading."""
+    from fastmcp.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="Approval tokens are turned off on this server"):
+        _mint_from_chat(0, **arguments)
