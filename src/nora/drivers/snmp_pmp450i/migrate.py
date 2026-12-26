@@ -67,7 +67,7 @@ from nora.drivers.snmp_pmp450i.band_plan import (
 from nora.drivers.snmp_pmp450i.subscribers import (
     fetch_sm_table,
 )
-from nora.hitl.tokens import verify_approval_token
+from nora.hitl.tokens import consume_approval_token, verify_approval_token
 from nora.intervention_writer.writer import save_intervention_record
 
 if TYPE_CHECKING:
@@ -1054,7 +1054,7 @@ def fetch_migrate(
     # sourced from `Settings.nora_hitl_signing_key`; lazy fail-closed
     # if empty.
     signing_key = getattr(settings, "nora_hitl_signing_key", None) if settings is not None else None
-    verify_approval_token(approval_token, signing_key=signing_key)
+    approval = verify_approval_token(approval_token, signing_key=signing_key)
 
     # Migration OID names must be in the catalog.
     migration_oids: dict[str, str] = {}
@@ -1094,6 +1094,11 @@ def fetch_migrate(
             prior_carrier = client.get_oid(migration_oids["migratePriorCarrierFrequency"])
         except KeyError:
             prior_carrier = 0
+
+        # Nothing has changed yet: earlier failures keep the approval.
+        # A dry run changes nothing, so it does not spend it either.
+        if hasattr(client, "set"):
+            consume_approval_token(approval)
 
         # 7. Migrate ONLINE_ACTIVE subscribers FIRST.
         online_count = 0

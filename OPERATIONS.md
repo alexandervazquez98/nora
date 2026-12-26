@@ -467,6 +467,19 @@ effective as an operational backout: setting the env var to `0`
 rejects every token (legitimate or stub) at `verify_approval_token`
 time.
 
+### Single-use tokens
+
+Each token authorises one migration or one reboot. NORA spends it right
+before the first change to the radio, and rejects it afterwards with
+`HITL approval token already used`. A request rejected before that point
+keeps its token.
+
+Spent tokens are remembered in memory only. After a restart, a spent
+token is accepted again until it expires (15 minutes by default). To rule
+that out, rotate `NORA_HITL_SIGNING_KEY` when you restart. For the same
+reason, do not share one key between NORA instances: each would accept
+the same token.
+
 ### `nora hitl mint` — operator-facing CLI
 
 ```bash

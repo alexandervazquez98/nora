@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Final
 
@@ -46,6 +47,17 @@ from nora.drivers.exceptions import AutonomousMutationRejected
 # ``pmp450i-radio-tools/spec.md`` sub-cluster 3 requirement "Approval
 # Token Contract" pins the wording.
 _REJECTED_MESSAGE: Final[str] = "autonomous device mutation rejected: HITL approval token required"
+_USED_MESSAGE: Final[str] = (
+    "autonomous device mutation rejected: HITL approval token already used. "
+    "This request changed nothing, but the earlier one may have: check the radio, "
+    "then ask the operator for a new approval."
+)
+
+# Signature -> expiry of every token that already authorised a mutation.
+# Kept in memory only, per process: after a restart, or in another NORA
+# instance with the same key, a spent token is accepted until it expires.
+_spent_tokens: dict[str, datetime] = {}
+_spent_lock = threading.Lock()
 
 
 class HitlApprovalToken(BaseModel):
@@ -178,6 +190,9 @@ def verify_approval_token(
     (NON-NEGOTIABLE — constant-time; prevents timing oracles against
     the operator's signing key per `design.md` ADR-6).
 
+    Verifying does not spend the token; see :func:`consume_approval_token`.
+    A spent token is rejected with its own message.
+
     Missing, empty, syntactically-bogus, expired, kill-switched, or
     signature-mismatched tokens raise
     :class:`AutonomousMutationRejected` with the **literal** message
@@ -241,12 +256,42 @@ def verify_approval_token(
     if not hmac.compare_digest(expected_signature, verified.signature):
         raise AutonomousMutationRejected(_REJECTED_MESSAGE)
 
+    with _spent_lock:
+        if verified.signature in _spent_tokens:
+            raise AutonomousMutationRejected(_USED_MESSAGE)
+
     return verified
+
+
+def consume_approval_token(verified: HitlApprovalToken) -> None:
+    """Spend a verified token; call it right before the first SET frame.
+
+    One approval authorises one mutation. Checking and recording happen
+    under one lock, so two concurrent calls cannot share a token. The
+    token stays spent even when the mutation fails afterwards, because
+    the radio may already have applied it.
+
+    Raises:
+        AutonomousMutationRejected: the token was already spent, or
+            expired after it was verified.
+    """
+    with _spent_lock:
+        now = datetime.now(timezone.utc)
+        if verified.signature in _spent_tokens:
+            raise AutonomousMutationRejected(_USED_MESSAGE)
+        # Expired entries are dropped below, so an expired token must never
+        # be accepted here, even if it was still valid when verified.
+        if verified.expires_at <= now:
+            raise AutonomousMutationRejected(_REJECTED_MESSAGE)
+        for signature in [s for s, expiry in _spent_tokens.items() if expiry <= now]:
+            del _spent_tokens[signature]
+        _spent_tokens[verified.signature] = verified.expires_at
 
 
 __all__ = [
     "AutonomousMutationRejected",
     "HitlApprovalToken",
+    "consume_approval_token",
     "mint_token",
     "verify_approval_token",
 ]

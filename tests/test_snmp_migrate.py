@@ -1011,6 +1011,10 @@ def test_fetch_migrate_emulation_dry_run_when_client_lacks_apply_oid(
     )
 
     # Dry-run typed result.
+    # A dry run changes nothing, so the approval is still valid.
+    from nora.hitl.tokens import verify_approval_token
+
+    verify_approval_token(valid_token, signing_key=settings.nora_hitl_signing_key)
     assert result["dry_run"] is True, (
         f"V2C-shaped client MUST produce a dry-run result; got {result!r}"
     )
@@ -2589,3 +2593,50 @@ def test_migrate_reports_when_the_record_was_not_saved(
     assert radio._set_calls == [f"{_CARRIER_OID}=4940000"]
     assert result["record_saved"] is False
     assert result["record_id"] is None
+
+
+def test_migrate_spends_the_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second migration with the same approval is refused, with no SET frame."""
+    from nora.drivers.exceptions import AutonomousMutationRejected
+
+    token = _mint_valid_token()
+    radio = _radio(4_920_000, 5)
+    _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4940.0, token=token)
+    with pytest.raises(AutonomousMutationRejected, match="already used"):
+        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4960.0, token=token)
+    assert radio._set_calls == [f"{_CARRIER_OID}=4940000"]
+
+
+def test_migrate_rejected_before_the_change_keeps_the_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An out-of-band target does not cost the operator a new approval."""
+    from nora.drivers.exceptions import TargetFrequencyOutOfBand
+
+    token = _mint_valid_token()
+    radio = _radio(4_920_000, 5)
+    with pytest.raises(TargetFrequencyOutOfBand):
+        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=3600.0, token=token)
+    _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4940.0, token=token)
+    assert radio._set_calls == [f"{_CARRIER_OID}=4940000"]
+
+
+def test_migrate_that_fails_at_the_set_still_spends_the_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The radio may have applied the SET, so repeating needs a new approval."""
+    from nora.drivers.exceptions import AutonomousMutationRejected, SnmpTimeoutError
+
+    class _TimeoutOnSet(_FakeSnmpClient):
+        def set(self, oid: str, value: Any) -> None:
+            super().set(oid, value)
+            raise SnmpTimeoutError(oid)
+
+    source = _radio(4_920_000, 5)
+    radio = _TimeoutOnSet(values=source._values, walk_results=source._walk_results)
+    token = _mint_valid_token()
+    with pytest.raises(SnmpTimeoutError):
+        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4940.0, token=token)
+    with pytest.raises(AutonomousMutationRejected, match="already used"):
+        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4940.0, token=token)
+    assert len(radio._set_calls) == 1

@@ -8,12 +8,14 @@ state machine lands in the Phase-3 cluster.
 
 from nora.hitl.tokens import (
     HitlApprovalToken,
+    consume_approval_token,
     mint_token,
     verify_approval_token,
 )
 
 __all__ = [
     "HitlApprovalToken",
+    "consume_approval_token",
     "mint_token",
     "verify_approval_token",
 ]

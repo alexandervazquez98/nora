@@ -543,3 +543,104 @@ __all__ = [
     "test_canonical_payload_format_is_frozen_pipe_joined_tuple",
     "test_no_dual_verify_window_for_legacy_stub_tokens",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Single use — one approval authorises one mutation.
+# ---------------------------------------------------------------------------
+
+_USED_MESSAGE = (
+    "autonomous device mutation rejected: HITL approval token already used. "
+    "This request changed nothing, but the earlier one may have: check the radio, "
+    "then ask the operator for a new approval."
+)
+
+
+def test_consumed_token_is_rejected_and_others_still_work() -> None:
+    from pydantic import SecretStr
+
+    from nora.drivers.exceptions import AutonomousMutationRejected
+    from nora.hitl.tokens import consume_approval_token, mint_token, verify_approval_token
+
+    key = SecretStr("single-use-key")
+    first = json.dumps(mint_token("alice", signing_key=key).model_dump(mode="json"))
+    second = json.dumps(mint_token("alice", signing_key=key).model_dump(mode="json"))
+
+    verify_approval_token(first, signing_key=key)  # verifying alone does not spend it
+    verified = verify_approval_token(first, signing_key=key)
+    consume_approval_token(verified)
+
+    with pytest.raises(AutonomousMutationRejected) as exc_info:
+        verify_approval_token(first, signing_key=key)
+    assert str(exc_info.value) == _USED_MESSAGE
+    # Same token, different JSON layout: still the same approval.
+    with pytest.raises(AutonomousMutationRejected):
+        verify_approval_token(json.dumps(json.loads(first), indent=2), signing_key=key)
+    verify_approval_token(second, signing_key=key)
+
+
+def test_consume_lets_only_one_concurrent_caller_through() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from pydantic import SecretStr
+
+    from nora.drivers.exceptions import AutonomousMutationRejected
+    from nora.hitl.tokens import consume_approval_token, mint_token
+
+    token = mint_token("alice", signing_key=SecretStr("single-use-key"))
+    barrier = Barrier(8)
+
+    def attempt(_: int) -> bool:
+        barrier.wait()
+        try:
+            consume_approval_token(token)
+        except AutonomousMutationRejected:
+            return False
+        return True
+
+    with ThreadPoolExecutor(8) as pool:
+        assert sum(pool.map(attempt, range(8))) == 1
+
+
+def test_spent_tokens_are_forgotten_only_after_they_expire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import SecretStr
+
+    from nora.hitl import tokens as mod
+
+    monkeypatch.setattr(mod, "_spent_tokens", {})
+    key = SecretStr("single-use-key")
+    expired = mod.mint_token("alice", ttl_seconds=-1, signing_key=key)
+    live = mod.mint_token("alice", signing_key=key)
+    mod._spent_tokens[expired.signature] = expired.expires_at
+    mod.consume_approval_token(live)
+    mod.consume_approval_token(mod.mint_token("bob", signing_key=key))
+    assert expired.signature not in mod._spent_tokens
+    assert live.signature in mod._spent_tokens
+
+
+def test_late_caller_cannot_respend_a_token_pruned_at_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow call that verified in time is refused once the token expired."""
+    from pydantic import SecretStr
+
+    from nora.drivers.exceptions import AutonomousMutationRejected
+    from nora.hitl import tokens as mod
+
+    monkeypatch.setattr(mod, "_spent_tokens", {})
+    key = SecretStr("single-use-key")
+    token = mod.mint_token("alice", signing_key=key)
+    mod.consume_approval_token(token)
+
+    class _Later(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[no-untyped-def]
+            return datetime.now(tz) + timedelta(seconds=901)
+
+    monkeypatch.setattr(mod, "datetime", _Later)
+    mod.consume_approval_token(mod.mint_token("bob", signing_key=key))  # prunes alice's
+    with pytest.raises(AutonomousMutationRejected):
+        mod.consume_approval_token(token)
