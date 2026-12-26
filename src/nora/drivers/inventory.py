@@ -19,6 +19,7 @@ Contract:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,7 +32,7 @@ from pydantic import (
     model_validator,
 )
 
-from nora.drivers.exceptions import DeviceNotFoundError
+from nora.drivers.exceptions import AmbiguousDeviceError, DeviceNotFoundError
 
 SnmpVersion = Literal["v2c", "v3"]
 
@@ -77,6 +78,20 @@ class Device(BaseModel):
         return self
 
 
+def find_by_host(host: str, devices: Iterable[Device]) -> Device:
+    """Return the only device whose `host` is exactly `host`.
+
+    Raises `DeviceNotFoundError` when there is none and
+    `AmbiguousDeviceError` when there are several.
+    """
+    matches = [device for device in devices if device.host == host]
+    if not matches:
+        raise DeviceNotFoundError(host)
+    if len(matches) > 1:
+        raise AmbiguousDeviceError(host, sorted(device.device_id for device in matches))
+    return matches[0]
+
+
 class Inventory(BaseModel):
     """In-memory map of device_id -> Device."""
 
@@ -119,11 +134,12 @@ class Inventory(BaseModel):
     # ------------------------------------------------------------------
 
     def get(self, device_id: str) -> Device:
-        """Return the `Device` for `device_id` or raise `DeviceNotFoundError`."""
-        try:
-            return self.devices[device_id]
-        except KeyError as exc:
-            raise DeviceNotFoundError(device_id) from exc
+        """Return the `Device` for `device_id` or raise `DeviceNotFoundError`.
+
+        The device's host is accepted too, when exactly one device has it.
+        """
+        device = self.devices.get(device_id)
+        return device if device is not None else find_by_host(device_id, self.devices.values())
 
     @property
     def device_ids(self) -> list[str]:

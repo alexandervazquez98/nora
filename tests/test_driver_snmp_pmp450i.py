@@ -358,7 +358,8 @@ def test_fetch_radio_metrics_calls_set_focus_first(tmp_path: Path) -> None:  # n
 # ---------------------------------------------------------------------------
 
 
-def test_report_firmware_converges_adhoc_to_parsed_semver(tmp_path: Path) -> None:
+@pytest.mark.parametrize("requested", ["adhoc-192-0-2-99-aabbcc", "192.0.2.99"], ids=["id", "ip"])
+def test_report_firmware_converges_adhoc_to_parsed_semver(tmp_path: Path, requested: str) -> None:
     """`report_firmware` on a `(adhoc)` device rebinds the overlay firmware.
 
     WU-1 / PR-44 follow-up: after `register_device` (which inserts
@@ -406,7 +407,7 @@ def test_report_firmware_converges_adhoc_to_parsed_semver(tmp_path: Path) -> Non
         client_factory=factory,
     )
 
-    parsed = driver.report_firmware(adhoc_device_id)
+    parsed = driver.report_firmware(requested)
 
     assert isinstance(parsed, Version)
     assert parsed == Version("16.1.0")

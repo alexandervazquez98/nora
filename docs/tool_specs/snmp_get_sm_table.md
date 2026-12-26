@@ -16,7 +16,7 @@ Walks the SM table over SNMP and folds the response into a typed `SubscriberSumm
 
 ## Prerequisites
 
-- `device_id` must resolve in `Inventory`.
+- `device_id` must resolve in `Inventory`. The radio's IP is accepted too, when exactly one device has it.
 - Catalog entry for `(vendor, model, firmware)` must include the SM-table OID branch.
 
 ## Inputs
@@ -37,6 +37,7 @@ Walks the SM table over SNMP and folds the response into a typed `SubscriberSumm
 ## Failure modes
 
 - `DeviceNotFoundError` — unknown `device_id`.
+- `AmbiguousDeviceError` — an IP was given and several devices share it. Ask the operator which `device_id` to use.
 - `CatalogNotFoundError` — missing catalog.
 - `NetworkUnreachableError` / `SnmpTimeoutError` — wire failure.
 

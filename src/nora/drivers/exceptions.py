@@ -59,6 +59,22 @@ class DeviceNotFoundError(DriverError):
     """
 
 
+class AmbiguousDeviceError(DeviceNotFoundError):
+    """Raised when a host given as `device_id` belongs to several devices.
+
+    The devices may carry different credentials, so the inventory never
+    picks one. The message lists the candidates.
+    """
+
+    def __init__(self, host: str, device_ids: list[str]) -> None:
+        super().__init__(
+            f"{host} matches several devices: {', '.join(device_ids)}. "
+            "Ask the operator which device_id to use."
+        )
+        self.host = host
+        self.device_ids = device_ids
+
+
 class NetworkUnreachableError(DriverError):
     """Raised when the SNMP agent's port is closed / host unreachable.
 

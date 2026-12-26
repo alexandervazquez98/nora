@@ -22,7 +22,7 @@ The Tier-1 gate fires BEFORE the maintenance-window check (highest-priority inva
 
 ## Prerequisites
 
-- `device_id` must resolve in `Inventory`.
+- `device_id` must resolve in `Inventory`. The radio's IP is accepted too, when exactly one device has it.
 - The catalog entry for `(vendor, model, firmware)` must include `spectrumScanDuration` (`.220.0`) and `spectrumScanAction` (`.221.0`).
 - `Settings.nora_maintenance_window_minutes > 0` AND `now` inside the configured window (else the sweep refuses before any wire frame).
 - For `final_status == 4`, the radio's web server must be reachable on plain HTTP port 80 at `/SpectrumAnalysis.xml`. The fetch ladder tolerates ~15s of HTTP silence via bounded retry (`nora_spectrum_http_max_retries=5` × `nora_spectrum_http_retry_delay_seconds=3.0`).
@@ -93,6 +93,7 @@ Runs ONLY when `final_status == 4` (the success sentinel that implies results ar
 - `Tier1ClearanceRequired` — `operator_confirmed` is `False` (or absent). Zero wire frames.
 - `MaintenanceWindowViolation` — `now` falls outside the configured maintenance window.
 - `DeviceNotFoundError` — unknown `device_id`.
+- `AmbiguousDeviceError` — an IP was given and several devices share it. Ask the operator which `device_id` to use.
 - `CatalogNotFoundError` / `LookupError` — missing OID in the catalog (specifically `spectrumScanDuration` or `spectrumScanAction`).
 - `NetworkUnreachableError` / `SnmpTimeoutError` — wire failure during the SNMP sweep or post-sweep HTTP ladder.
 - `SpectrumSweepTimeout` — `.221.0` did not return a completion sentinel within `nora_spectrum_sweep_timeout_seconds`. Carries `device_id`, `duration_seconds`, `last_status`.
