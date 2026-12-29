@@ -17,7 +17,7 @@ Delivery: `ask-on-risk`, one PR per task. Tests: `.venv/bin/python -m pytest -q 
 
 - [x] T1 (S1, S2): dialog for migration and reboot. Inline. `01c6581`, `01df8df`, PR #136.
 - [x] T2a (S4, S5): stored change proposals and `nora hitl approve <reference>`. Inline. Branch `feat/approval-reference`, on top of T1. Reviewed. PR #137.
-- [ ] T2b (S3): removal of tokens and `hitl_mint_token`, with the prompt lines that named them (0.3.9). Inline. Branch `feat/remove-approval-tokens`, on top of T2a. Pending the Gemma simulation, the native review and the PR.
+- [ ] T2b (S3): removal of tokens and `hitl_mint_token`, with the prompt lines that named them (0.3.9). Inline. Branch `feat/remove-approval-tokens`, on top of T2a. `1e49b8d`, `6f8aad4`, `0832afb`. Reviewed. Pending the Gemma simulation and the PR.
 - [ ] T3 (S6): spectrum sweep. Inline.
 - [ ] T4 (S7): prompt and simulation. Inline.
 
@@ -33,3 +33,4 @@ Delivery: `ask-on-risk`, one PR per task. Tests: `.venv/bin/python -m pytest -q 
 - **T1 native review (2026-12-29):** approved and acknowledged at `01c6581` with 5 non-blocking findings. All addressed in the next commit: the firmware vote is read again after the approval, 30 s of clock leeway, `pyjwt>=2.10.1`, one asserted reason per identity failure, and the exposure of the signed identity documented.
 - **T2a native review (2026-12-29):** one critical finding (a reference sent with a token was ignored), corrected in `fix(hitl): reject a call with both a token and a reference`, validated and acknowledged. Its remaining minor findings are fixed in the next commit: the stored change is sealed, an existing approvals file is opened only by SQLite, and storage failures say why.
 - **T2b (2026-12-29):** the prompt lines moved here from T4, because the prompt must not name a tool that no longer exists. `scripts/verify-install.sh` already listed fewer tools than the server has; only `hitl_mint_token` was removed from that list.
+- **T2b native review (2026-12-29):** both code commits approved without critical findings. One minor finding was a real bug: a lifetime of zero set only in `.env` stopped references but not dialogs. Fixed with a test. Known and older than this feature: the tool list in `scripts/verify-install.sh` does not match the server, so that check cannot pass.

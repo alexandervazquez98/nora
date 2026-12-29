@@ -371,6 +371,17 @@ def test_kill_switch_also_stops_the_dialog(
     assert person.messages == [] and env.radio.sets == []
 
 
+def test_a_lifetime_of_zero_in_the_settings_stops_the_dialog(env: SimpleNamespace) -> None:
+    """A ``.env`` file reaches the settings but not the process environment."""
+    env.settings.nora_hitl_token_ttl_seconds = 0
+    person = _Person("Approve")
+
+    with pytest.raises(ToolError, match="turned off"):
+        _call("snmp_reboot_radio", person)
+
+    assert person.messages == [] and env.radio.sets == []
+
+
 @pytest.mark.parametrize("tool", ["snmp_reboot_radio", "snmp_migrate_radio_frequency"])
 def test_the_old_token_is_not_accepted(env: SimpleNamespace, tool: str) -> None:
     person = _Person("Approve")

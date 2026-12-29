@@ -83,7 +83,7 @@ def request_chat_approval(request: ApprovalRequest, settings: Settings) -> ChatA
         AutonomousMutationRejected: approvals are off, or the person did
             not approve.
     """
-    if hitl_kill_switch_active():
+    if hitl_kill_switch_active() or settings.nora_hitl_token_ttl_seconds <= 0:
         raise AutonomousMutationRejected(
             f"{REJECTED_MESSAGE}. Approvals are turned off on this server."
         )
