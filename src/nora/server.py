@@ -429,11 +429,15 @@ def snmp_run_spectrum_analysis(
 @mcp.tool
 def snmp_migrate_radio_frequency(
     device_id: str,
-    approval_token: str,
     target_frequency_mhz: float,
+    approval_token: str | None = None,
     sm_communities: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Migrate a PMP 450i AP to ``target_frequency_mhz`` (HITL-gated).
+
+    Leave ``approval_token`` out: NORA then asks the signed-in person in a
+    dialog that shows the radio and the change. Pass it only if the
+    operator gave you one.
 
     Returns a :class:`MigrationResult` carrying ``rolled_back``,
     ``reason``, ``pre_existing_offline_excluded``,
@@ -472,6 +476,7 @@ def snmp_migrate_radio_frequency(
     only the source label.
     """
     from nora.drivers.snmp_pmp450i.migrate import fetch_migrate
+    from nora.hitl.chat_approval import request_chat_approval
 
     driver = get_driver()
     settings = get_runtime_state()
@@ -482,6 +487,7 @@ def snmp_migrate_radio_frequency(
         target_frequency_mhz=target_frequency_mhz,
         settings=settings,
         sm_communities=sm_communities,
+        request_approval=lambda request: request_chat_approval(request, settings),
     )
     return result
 
@@ -769,9 +775,13 @@ def hitl_mint_token(
 @mcp.tool
 def snmp_reboot_radio(
     device_id: str,
-    approval_token: str,
+    approval_token: str | None = None,
 ) -> dict[str, Any]:
     """Reboot a PMP 450i radio under explicit operator confirmation (WU-C).
+
+    Leave ``approval_token`` out: NORA then asks the signed-in person in a
+    dialog that shows the radio and the change. Pass it only if the
+    operator gave you one.
 
     Returns a :class:`RebootResult` carrying ``rebooted``, ``reason``,
     ``firmware_vote``, ``dry_run``, ``would_set``, ``set_calls``,
@@ -823,6 +833,7 @@ def snmp_reboot_radio(
             loudly).
     """
     from nora.drivers.snmp_pmp450i.reboot import fetch_reboot
+    from nora.hitl.chat_approval import request_chat_approval
 
     driver = get_driver()
     settings = get_runtime_state()
@@ -831,6 +842,7 @@ def snmp_reboot_radio(
         device_id=device_id,
         approval_token=approval_token,
         settings=settings,
+        request_approval=lambda request: request_chat_approval(request, settings),
     )
     return result
 

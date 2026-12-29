@@ -56,11 +56,12 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from nora.hitl.tokens import consume_approval_token, verify_approval_token
+from nora.hitl.chat_approval import ApprovalRequest, ChatApproval, approval_note
+from nora.hitl.tokens import HitlApprovalToken, consume_approval_token, verify_approval_token
 from nora.intervention_writer.writer import save_intervention_record
 
 if TYPE_CHECKING:
@@ -183,6 +184,7 @@ def fetch_reboot(
     approval_token: str | None,
     settings: "Settings | None" = None,
     force: bool = False,
+    request_approval: "Callable[[ApprovalRequest], ChatApproval] | None" = None,
 ) -> dict[str, Any]:
     """Run the HITL-gated reboot for ``device_id``.
 
@@ -198,6 +200,8 @@ def fetch_reboot(
         force: When ``True``, skip the ``rebootIfRequired`` vote
             and emit the SET unconditionally. Default ``False`` —
             the firmware's vote is the authoritative signal.
+        request_approval: Asks a person to approve. Used only when
+            ``approval_token`` is empty.
 
     Returns:
         A dict matching the :class:`RebootResult` schema. On a
@@ -214,10 +218,14 @@ def fetch_reboot(
         LookupError: the catalog entry does not carry the
             ``reboot`` or ``rebootIfRequired`` OID names.
     """
-    # 1. HITL gate — fires FIRST. The signing key is sourced from
-    # `Settings.nora_hitl_signing_key`; lazy fail-closed if empty.
+    # 1. HITL gate — a token is checked FIRST. The signing key is sourced
+    # from `Settings.nora_hitl_signing_key`; lazy fail-closed if empty.
+    # Without a token the person is asked later, and only if the firmware
+    # needs the reboot.
     signing_key = getattr(settings, "nora_hitl_signing_key", None) if settings is not None else None
-    approval = verify_approval_token(approval_token, signing_key=signing_key)
+    approval: HitlApprovalToken | ChatApproval | None = None
+    if approval_token or request_approval is None:
+        approval = verify_approval_token(approval_token, signing_key=signing_key)
 
     # 2. Resolve device + catalog.
     device = driver._inventory.get(device_id)  # noqa: SLF001 — internal API
@@ -281,6 +289,17 @@ def fetch_reboot(
             set_calls=[],
         )
     else:
+        if approval is None:
+            assert request_approval is not None  # no token: checked in step 1
+            approval = request_approval(
+                ApprovalRequest(
+                    action="Reboot radio",
+                    details=(
+                        ("Radio", f"{device_id} ({device.host})"),
+                        ("Effect", "drops every subscriber on the sector for about 2 minutes"),
+                    ),
+                )
+            )
         # 5. Decide between real-SET and dry-run based on the
         # client's capabilities. Issue #80: the gate now checks
         # for the ``set`` verb (the ``WritableSnmpClient`` Protocol
@@ -290,7 +309,8 @@ def fetch_reboot(
         # ``_writable_client_factory`` above.
         has_set = hasattr(client, "set")
         if has_set:
-            consume_approval_token(approval)
+            if isinstance(approval, HitlApprovalToken):
+                consume_approval_token(approval)
             set_calls: list[str] = []
             try:
                 # Per the 25.x MIB: fullReboot(2) on 450i hardware
@@ -363,7 +383,7 @@ def fetch_reboot(
         f"reason={result.reason or 'n/a'}; "
         f"firmware_vote={result.firmware_vote}; "
         f"would_set={result.would_set!r}; set_calls={result.set_calls!r}"
-    )
+    ) + approval_note(approval)
     save_status: dict[str, Any] = {}
     try:
         if settings is None:

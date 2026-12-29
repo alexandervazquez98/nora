@@ -1290,6 +1290,7 @@ dependencies = [
     { name = "puresnmp" },
     { name = "puresnmp-crypto" },
     { name = "pydantic-settings" },
+    { name = "pyjwt" },
     { name = "reportlab" },
 ]
 
@@ -1315,6 +1316,7 @@ requires-dist = [
     { name = "puresnmp", specifier = "==2.0.1" },
     { name = "puresnmp-crypto", specifier = ">=1.0" },
     { name = "pydantic-settings", specifier = ">=2" },
+    { name = "pyjwt", specifier = ">=2.10" },
     { name = "reportlab", specifier = ">=4.0" },
 ]
 

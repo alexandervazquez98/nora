@@ -22,6 +22,33 @@ f"{operator_id}|{issued_at_iso8601}|{expires_at_iso8601}|{token}"
 
 ## Requirements
 
+### Requirement: Approval Dialog
+
+When `snmp_migrate_radio_frequency` or `snmp_reboot_radio` is called
+without `approval_token`, NORA SHALL ask the signed-in person through an
+MCP elicitation that states the radio and the change. It SHALL ask only
+after verifying the user identity signed by Open WebUI (HS256, issuer
+`open-webui`, unexpired). The approval SHALL be valid for that call only,
+and the intervention record SHALL name who approved.
+
+#### Scenario: the person approves
+
+- GIVEN a client with dialogs AND a valid signed identity
+- WHEN the person chooses `Approve`
+- THEN the change is sent AND the record carries `approved_by`
+
+#### Scenario: no approval
+
+- WHEN the person rejects, declines, cancels or does not answer
+- THEN `AutonomousMutationRejected` is raised AND zero SET frames are sent
+
+#### Scenario: nobody can be asked
+
+- GIVEN a client without dialogs, OR a missing, forged or expired identity
+- WHEN the tool is called without a token
+- THEN `AutonomousMutationRejected` is raised with the literal rejection
+  message followed by the reason AND no dialog is shown
+
 ### Requirement: HMAC-SHA256 Mint Signature
 
 `mint_token(operator_id, *, ttl_seconds=900)` SHALL compute the

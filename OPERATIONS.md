@@ -357,7 +357,7 @@ bypass the window check.
 |-----------|---------------|--------------|
 | Tier 0    | No special clearance. Direct execution. | Standard typed errors. |
 | Tier 1    | `operator_confirmed: bool = False` (the default). | `Tier1ClearanceRequired` raised BEFORE any wire frame when False / absent. |
-| Tier 2    | `approval_token: str` carrying an HMAC-SHA256-signed `HitlApprovalToken`. | `AutonomousMutationRejected` raised with literal message `autonomous device mutation rejected: HITL approval token required`. |
+| Tier 2    | The person approves in a chat dialog, or `approval_token` carries an HMAC-SHA256-signed `HitlApprovalToken`. | `AutonomousMutationRejected` raised with literal message `autonomous device mutation rejected: HITL approval token required`. |
 
 ## Spectrum sweep — post-sweep HTTP fetch ladder (issue #70 / WU-2)
 
@@ -469,6 +469,33 @@ time. Set it in the environment of the NORA process, for example through
 the systemd `EnvironmentFile`. A value that is only in a local `.env`
 file stops token creation, but tokens that already exist are still
 accepted.
+
+### Approval dialogs in Open WebUI
+
+When a migration or reboot arrives without a token, NORA opens a dialog
+in the chat with the radio and the change. The answer goes straight to
+NORA, and the intervention record names the person who approved.
+
+Tested with Open WebUI 0.14.3. To set it up:
+
+1. Connect NORA to Open WebUI as an MCP server over HTTP
+   (`--transport http`), without OAuth.
+2. Create a secret of at least 32 bytes: `openssl rand -hex 32`.
+3. In Open WebUI, set `ENABLE_FORWARD_USER_INFO_HEADERS=true` and
+   `FORWARD_USER_INFO_HEADER_JWT_SECRET=<secret>`.
+4. In NORA, set `NORA_CHAT_IDENTITY_JWT_SECRET=<secret>`.
+5. Restart both.
+
+Good to know:
+
+- Open WebUI closes the dialog after 2 minutes; NORA then changes
+  nothing. NORA cannot extend that time.
+- The signed identity lasts 5 minutes from the start of the reply. If a
+  slow model needs longer, raise
+  `FORWARD_USER_INFO_HEADER_JWT_EXPIRES_SECONDS` in Open WebUI.
+- Any signed-in user who can use the NORA tools can approve. Limit who
+  that is in Open WebUI.
+- `NORA_HITL_TOKEN_TTL_SECONDS=0` also turns the dialogs off.
 
 ### Single-use tokens
 
