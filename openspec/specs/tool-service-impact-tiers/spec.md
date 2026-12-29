@@ -59,26 +59,21 @@ gate beyond the existing catalogue-sanitizer-error surface.
 
 ### Requirement: Tier 1 — Pause & Clearance Gate
 
-A Tier 1 tool SHALL require explicit `operator_confirmed: bool = False`
-on its wire schema. On `False` (or absent) the tool SHALL raise a
-typed `DriverError` subclass (e.g. `Tier1ClearanceRequired`) **before
-any wire frame**.
+A Tier 1 tool SHALL run only after a person approves the call, as
+`hitl-approval-tokens` specifies. Without it the tool SHALL raise a typed
+`DriverError` subclass **before any wire frame**.
 
-#### Scenario: Tier 1 tool refuses operator_confirmed=False
+#### Scenario: Tier 1 tool refuses without an approval
 
-- GIVEN an MCP client invokes `snmp_run_spectrum_analysis(device_id)`
-  WITHOUT `operator_confirmed` (default `False`)
-- WHEN the tool body executes
-- THEN a typed `Tier1ClearanceRequired` exception is raised AND zero
-  wire frames are sent
+- WHEN `snmp_run_spectrum_analysis(device_id)` runs and nobody approved it
+- THEN `AutonomousMutationRejected` is raised AND zero wire frames are
+  sent
 
-#### Scenario: Tier 1 tool proceeds only after explicit clearance
+#### Scenario: Tier 1 tool proceeds after the approval
 
-- GIVEN an MCP client invokes
-  `snmp_run_spectrum_analysis(device_id, operator_confirmed=True)`
-- WHEN the tool body executes
-- THEN the existing maintenance-window + spectrum-sweep logic
-  proceeds
+- GIVEN a person approved the sweep
+- WHEN the tool runs inside the maintenance window
+- THEN the sweep proceeds
 
 ### Requirement: Tier 2 — Strict HITL Gate
 

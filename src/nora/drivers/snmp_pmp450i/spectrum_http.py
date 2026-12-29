@@ -27,7 +27,7 @@ This module fills them in:
 5. :func:`noise_floor_per_channel` — dict keyed by ``"{freq_mhz:.1f}"``
    carrying the worst-leg ``avg_dbm`` per channel.
 
-Tier-1 ``operator_confirmed`` gate is enforced at the call site (in
+A person's approval is enforced at the call site (in
 ``spectrum.fetch_spectrum``), not here — the HTTP fetch is a
 post-sweep consumer of the sweep result, not a stand-alone MCP tool.
 

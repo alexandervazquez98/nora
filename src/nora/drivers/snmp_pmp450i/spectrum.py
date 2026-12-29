@@ -48,7 +48,7 @@ re-associate in ~20s. The default
 ``nora_spectrum_sweep_timeout_seconds=150`` covers both AP and SM
 paths with headroom.
 
-Tier-1 ``operator_confirmed`` gate FIRST (preserved from slice 4);
+a person's approval, asked after the other checks;
 the real protocol emits SET frames against the spectrum-scan scalars
 but is bounded (duration + arm + start, no frequency change) and
 recovers to idle without side effects.
@@ -86,7 +86,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -96,7 +96,6 @@ from nora.drivers.exceptions import (
     SpectrumHttpFetchError,
     SpectrumSweepTimeout,
     SpectrumXmlParseError,
-    Tier1ClearanceRequired,
 )
 from nora.drivers.snmp_pmp450i.client import SnmpClient, WritableSnmpClient
 from nora.drivers.snmp_pmp450i.spectrum_http import (
@@ -106,6 +105,8 @@ from nora.drivers.snmp_pmp450i.spectrum_http import (
     parse_spectrum_xml,
     rank_clean_frequencies,
 )
+from nora.hitl.chat_approval import ApprovalRequest
+from nora.hitl.gate import Approval, approval_method, spend_approval
 
 if TYPE_CHECKING:
     from nora.config import Settings
@@ -196,6 +197,9 @@ class SpectrumSweepResult(BaseModel):
     # still COMPLETED — the operator sees the sweep ran but the bin
     # decode could not be performed.
     post_sweep_error: str = ""
+    # Who approved the sweep, and how (``chat_dialog`` or ``terminal``).
+    approved_by: str = ""
+    approval_method: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -522,8 +526,8 @@ def fetch_spectrum(
     *,
     driver: Any,
     device_id: str,
+    request_approval: "Callable[[ApprovalRequest], Approval]",
     settings: "Settings | None" = None,
-    operator_confirmed: bool = False,
     sweep_duration_seconds: int | None = None,
     sm_hosts: list[str] | None = None,
 ) -> SpectrumSweepResult:
@@ -552,9 +556,10 @@ def fetch_spectrum(
         ladder — only the AP XML is fetched. Empty list also skips.
 
     Gates (preserve existing behavior):
-      1. Tier-1 operator_confirmed gate FIRST (raises Tier1ClearanceRequired).
-      2. Maintenance window check SECOND (raises MaintenanceWindowViolation).
-      3. Catalog resolution (raises LookupError on missing OID names).
+      1. Maintenance window check (raises MaintenanceWindowViolation).
+      2. Catalog resolution (raises LookupError on missing OID names).
+      3. A person's approval (raises AutonomousMutationRejected), then the
+         window again: the dialog can stay open for minutes.
       4. Open a WritableSnmpClient via driver._writable_client_factory.
       5. SET duration → SET 8 → SET 1.
       6. GET-poll .221.0 every poll_interval_seconds until one of the
@@ -593,25 +598,10 @@ def fetch_spectrum(
     the poll-loop timeout — ``sweep_duration_seconds`` controls the
     ``.220.0`` SET value, NOT the poll-loop timeout.
 
-    Per issue #43 ADDED requirement "Tier-1 Operator Clearance Gate":
-    ``operator_confirmed`` defaults to ``False`` (fail-closed). The
-    server-side gate raises :class:`Tier1ClearanceRequired` BEFORE any
-    wire frame when ``operator_confirmed`` is False (or absent). The
-    LLM orchestrator MUST request operator clearance before invoking.
+    The sweep interrupts the sector, so a person must approve it. They
+    are asked last, once every other check has passed.
     """
-    # 1. Tier-1 gate FIRST — fires before any wire frame and before the
-    # maintenance-window check (highest-priority invariant).
-    if not operator_confirmed:
-        raise Tier1ClearanceRequired(
-            tool="snmp_run_spectrum_analysis",
-            message=(
-                "Tier-1 spectrum sweep requires operator_confirmed=True; "
-                "default False (and absent-parameter) refuses the call"
-            ),
-        )
-
     device = driver._inventory.get(device_id)  # noqa: SLF001 — internal API
-    now = datetime.now(timezone.utc)
 
     # Settings resolution (same pattern as the legacy code).
     if settings is None:
@@ -631,17 +621,21 @@ def fetch_spectrum(
         )
         timeout_default = int(getattr(settings, "nora_spectrum_sweep_timeout_seconds", 60))
 
-    # Maintenance window (unchanged).
-    if not _is_inside_maintenance_window(
-        now=now,
-        window_minutes=window_minutes,
-        start_minutes_ago=start_minutes_ago,
-    ):
-        raise MaintenanceWindowViolation(
-            f"spectrum sweep refused: now={now.isoformat()} "
-            f"outside maintenance window "
-            f"(window_minutes={window_minutes}, start_minutes_ago={start_minutes_ago})"
-        )
+    def check_window() -> datetime:
+        now = datetime.now(timezone.utc)
+        if not _is_inside_maintenance_window(
+            now=now,
+            window_minutes=window_minutes,
+            start_minutes_ago=start_minutes_ago,
+        ):
+            raise MaintenanceWindowViolation(
+                f"spectrum sweep refused: now={now.isoformat()} "
+                f"outside maintenance window "
+                f"(window_minutes={window_minutes}, start_minutes_ago={start_minutes_ago})"
+            )
+        return now
+
+    check_window()
 
     catalog = driver._catalog_registry.resolve(  # noqa: SLF001 — internal API
         (device.vendor, device.model, device.firmware)
@@ -663,9 +657,28 @@ def fetch_spectrum(
         int(sweep_duration_seconds) if sweep_duration_seconds is not None else duration_default
     )
 
+    approval = request_approval(
+        ApprovalRequest(
+            action="Run spectrum sweep",
+            details=(
+                ("Radio", f"{device.device_id} ({device.host})"),
+                ("Sweep duration", f"{effective_duration} seconds"),
+                ("Effect", "disconnects the sector's subscribers for about 2 minutes or more"),
+            ),
+        )
+    )
+    now = check_window()
+
     client = driver._writable_client_factory(device)  # noqa: SLF001 — internal API
     band_range: tuple[float, float] | None = None
     try:
+        spend_approval(approval)
+        logger.info(
+            "spectrum sweep on %s approved by %r (%s)",
+            device.device_id,
+            approval.operator_id,
+            approval_method(approval),
+        )
         _arm_sweep(
             client=client,
             duration_oid=duration_oid,
@@ -729,6 +742,8 @@ def fetch_spectrum(
         ranked_clean_frequencies=ranked,
         noise_floor_dbm=noise,
         post_sweep_error=post_sweep_error,
+        approved_by=approval.operator_id,
+        approval_method=approval_method(approval),
     )
 
 

@@ -51,12 +51,17 @@ def approval_note(approval: Approval | None) -> str:
     """Text for the intervention record: who approved, and how."""
     if approval is None:
         return ""
-    method = "terminal" if isinstance(approval, TerminalApproval) else "chat_dialog"
-    return f"; approved_by={approval.operator_id!r}; approval_method={method}"
+    return f"; approved_by={approval.operator_id!r}; approval_method={approval_method(approval)}"
+
+
+def approval_method(approval: Approval) -> str:
+    """How the person approved: ``terminal`` or ``chat_dialog``."""
+    return "terminal" if isinstance(approval, TerminalApproval) else "chat_dialog"
 
 
 __all__ = [
     "Approval",
+    "approval_method",
     "approval_note",
     "request_approval",
     "spend_approval",

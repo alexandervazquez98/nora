@@ -31,6 +31,7 @@ from nora.drivers.oid_catalog import OidCatalog, OidCatalogRegistry
 from nora.drivers.snmp_pmp450i import Pmp450iSnmpDriver
 from nora.drivers.snmp_pmp450i import migrate as migrate_mod
 from nora.drivers.snmp_pmp450i import reboot as reboot_mod
+from nora.drivers.snmp_pmp450i import spectrum as spectrum_mod
 from nora.hitl import chat_approval
 
 SECRET = "synthetic-identity-secret-0123456789abcdef"
@@ -38,6 +39,8 @@ KEY = SecretStr("synthetic-hitl-key")
 REBOOT_OID = "1.3.6.1.4.1.161.19.3.3.3.2.0"
 VOTE_OID = "1.3.6.1.4.1.161.19.3.3.3.4.0"
 CARRIER_OID = "1.3.6.1.4.1.161.19.3.1.10.1.1.1.1"
+SWEEP_DURATION_OID = "1.3.6.1.4.1.161.19.3.3.2.220.0"
+SWEEP_ACTION_OID = "1.3.6.1.4.1.161.19.3.3.2.221.0"
 REJECTED = "autonomous device mutation rejected: operator approval required"
 
 
@@ -102,6 +105,8 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         oids={
             "reboot": REBOOT_OID,
             "rebootIfRequired": VOTE_OID,
+            "spectrumScanDuration": SWEEP_DURATION_OID,
+            "spectrumScanAction": SWEEP_ACTION_OID,
             **{name: CARRIER_OID for name in migrate_mod.MIGRATION_OID_NAMES},
         },
     )
@@ -129,6 +134,8 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return {"status": "OK", "intervention_id": record["intervention_id"]}
 
     summary = SimpleNamespace(online_active=[], active_degraded=[], pre_existing_offline=[])
+    # 3: the sweep ended without results, so nothing is fetched over HTTP.
+    monkeypatch.setattr(spectrum_mod, "_poll_sweep_status", lambda **kw: 3)
     monkeypatch.setattr(migrate_mod, "fetch_sm_table", lambda **kw: summary)
     monkeypatch.setattr(migrate_mod, "_wait_for_management_reachability", lambda **kw: True)
     monkeypatch.setattr(migrate_mod, "save_intervention_record", save)
@@ -200,6 +207,7 @@ def test_approved_migration_shows_the_exact_target(env: SimpleNamespace) -> None
     [
         ("snmp_reboot_radio", {}),
         ("snmp_migrate_radio_frequency", {"target_frequency_mhz": 5745.0}),
+        ("snmp_run_spectrum_analysis", {}),
     ],
 )
 def test_without_an_approval_nothing_is_sent(
@@ -210,6 +218,55 @@ def test_without_an_approval_nothing_is_sent(
 
     assert env.radio.sets == []
     assert env.records == []
+
+
+def test_approved_sweep_shows_the_duration_and_reports_who_approved(env: SimpleNamespace) -> None:
+    person = _Person("Approve")
+
+    result = _call("snmp_run_spectrum_analysis", person, sweep_duration_seconds=20)
+
+    assert result["scan_outcome"] == "COMPLETED"
+    assert result["approved_by"] == "operator@example.test"
+    assert result["approval_method"] == "chat_dialog"
+    assert env.radio.sets == [
+        (SWEEP_DURATION_OID, 20),
+        (SWEEP_ACTION_OID, 8),
+        (SWEEP_ACTION_OID, 1),
+    ]
+    assert "ap-test-01" in person.messages[0] and "20 seconds" in person.messages[0]
+
+
+def test_the_model_cannot_confirm_a_sweep(env: SimpleNamespace) -> None:
+    person = _Person("Approve")
+
+    with pytest.raises(ToolError, match="operator_confirmed"):
+        _call("snmp_run_spectrum_analysis", person, operator_confirmed=True)
+
+    assert person.messages == [] and env.radio.sets == []
+
+
+def test_a_sweep_outside_the_window_asks_nobody(env: SimpleNamespace) -> None:
+    env.settings.nora_maintenance_window_minutes = 60
+    env.settings.nora_maintenance_window_start_minutes_ago = 120
+    person = _Person("Approve")
+
+    with pytest.raises(ToolError, match="maintenance window"):
+        _call("snmp_run_spectrum_analysis", person)
+
+    assert person.messages == [] and env.radio.sets == []
+
+
+def test_a_window_that_closes_during_the_dialog_stops_the_sweep(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checks = iter([True, False])
+    monkeypatch.setattr(spectrum_mod, "_is_inside_maintenance_window", lambda **kw: next(checks))
+    person = _Person("Approve")
+
+    with pytest.raises(ToolError, match="maintenance window"):
+        _call("snmp_run_spectrum_analysis", person)
+
+    assert len(person.messages) == 1 and env.radio.sets == []
 
 
 def test_migration_dialog_mentions_other_communities_without_showing_them(

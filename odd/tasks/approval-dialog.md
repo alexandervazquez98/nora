@@ -18,8 +18,8 @@ Delivery: `ask-on-risk`, one PR per task. Tests: `.venv/bin/python -m pytest -q 
 - [x] T1 (S1, S2): dialog for migration and reboot. Inline. `01c6581`, `01df8df`, PR #136.
 - [x] T2a (S4, S5): stored change proposals and `nora hitl approve <reference>`. Inline. Branch `feat/approval-reference`, on top of T1. Reviewed. PR #137.
 - [ ] T2b (S3): removal of tokens and `hitl_mint_token`, with the prompt lines that named them (0.3.9). Inline. Branch `feat/remove-approval-tokens`, on top of T2a. `1e49b8d`, `6f8aad4`, `0832afb`. Reviewed. Pending the Gemma simulation and the PR.
-- [ ] T3 (S6): spectrum sweep. Inline.
-- [ ] T4 (S7): prompt and simulation. Inline.
+- [x] T3 (S6): spectrum sweep. Inline. Branch `feat/spectrum-approval`, on top of T2b. `e91022a`, `3e2eb73`. Suite, ruff and mypy pass. Native review declined by the user. Pending the PR.
+- [ ] T4 (S7): simulate prompt 0.3.9, which already covers T2b and T3, with Gemma. Needs the user: remote machine.
 
 ## Log
 
@@ -34,3 +34,4 @@ Delivery: `ask-on-risk`, one PR per task. Tests: `.venv/bin/python -m pytest -q 
 - **T2a native review (2026-12-29):** one critical finding (a reference sent with a token was ignored), corrected in `fix(hitl): reject a call with both a token and a reference`, validated and acknowledged. Its remaining minor findings are fixed in the next commit: the stored change is sealed, an existing approvals file is opened only by SQLite, and storage failures say why.
 - **T2b (2026-12-29):** the prompt lines moved here from T4, because the prompt must not name a tool that no longer exists. `scripts/verify-install.sh` already listed fewer tools than the server has; only `hitl_mint_token` was removed from that list.
 - **T2b native review (2026-12-29):** both code commits approved without critical findings. One minor finding was a real bug: a lifetime of zero set only in `.env` stopped references but not dialogs. Fixed with a test. Known and older than this feature: the tool list in `scripts/verify-install.sh` does not match the server, so that check cannot pass.
+- **T3 (2026-12-29):** the approval is asked after the window and catalog checks, and the window is checked again after it, because a dialog can stay open for minutes. A sweep saves no intervention record, so its result and the server log name who approved. `tests/test_mcp_stdio_fixture.py` failed once in a full run (known instability, #89); the next full run passed.

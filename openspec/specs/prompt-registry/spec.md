@@ -136,9 +136,8 @@ directory; tool specs did not exist.)
 
 The shipped `src/nora/prompts/netops_orchestrator.md` SHALL contain a
 §"Universal Service Impact & Disruption Gate" section that references
-each tier (0 / 1 / 2) and names the operator-clearance protocol for
-Tier 1 (`operator_confirmed=True`) and the HITL token requirement for
-Tier 2. The registry SHALL compose the orchestrator prompt body at
+each tier (0 / 1 / 2) and names the approval protocol for Tier 1 and
+Tier 2 (dialog or `nora hitl approve`). The registry SHALL compose the orchestrator prompt body at
 boot to reference each tool's `tier` value from the tool-spec front-
 matter; the LLM resolves tool→spec via the composed prompt.
 
@@ -153,10 +152,9 @@ matter; the LLM resolves tool→spec via the composed prompt.
 #### Scenario: orchestrator body names the clearance and HITL protocols
 
 - GIVEN the augmented `netops_orchestrator.md`
-- WHEN a content scan looks for the phrases
-  `operator_confirmed=True` AND `HITL approval token`
-- THEN both appear AND the Tier-1 protocol precedes the Tier-2
-  protocol
+- WHEN a content scan looks for the phrase `nora hitl approve`
+- THEN it appears AND neither `operator_confirmed=` nor
+  `approval_token` appears
 
 ### Requirement: Tool-Spec Front-Matter Schema (Frozen)
 
