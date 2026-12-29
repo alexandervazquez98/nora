@@ -114,6 +114,9 @@ class Settings(BaseSettings):
     # (`mint_token` / `verify_approval_token`); Tier-0 / Tier-1 boot
     # proceeds regardless.
     nora_hitl_signing_key: SecretStr | None = None
+    # SQLite file with the changes waiting for `nora hitl approve`. The
+    # server and the CLI must use the same file.
+    nora_approvals_path: Path = Path("./var/approvals.db")
     # Secret shared with Open WebUI (`FORWARD_USER_INFO_HEADER_JWT_SECRET`)
     # to verify who answers an approval dialog. Needs at least 32 bytes;
     # empty means dialogs are off.

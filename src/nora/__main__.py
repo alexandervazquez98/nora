@@ -6,6 +6,7 @@ R-NEW-7: `nora` argv-dispatches on `argv[1]`.
 * `nora mcp`              → existing ``cli.main()`` boot (FastMCP server).
 * `nora hitl mint …`      → operator-facing CLI handler that emits a
                             signed ``HitlApprovalToken`` JSON payload on stdout.
+* `nora hitl approve …`   → a person reviews and approves one stored change.
 * `nora prompt sync …`    → issue #45 WU-3 — pushes versioned system prompts
                             to the operator's Open WebUI instance via the
                             declarative REST sync (``POST`` immutable
@@ -86,6 +87,15 @@ def _build_dispatch_parser() -> argparse.ArgumentParser:
             "Token time-to-live in seconds (default: "
             "Settings.nora_hitl_token_ttl_seconds, typically 900)."
         ),
+    )
+
+    approve_parser = hitl_subparsers.add_parser(
+        "approve",
+        help="Review and approve one change that NORA proposed.",
+    )
+    approve_parser.add_argument("reference", help="Reference shown in the chat, e.g. K7QF-9M2X.")
+    approve_parser.add_argument(
+        "--operator-id", required=True, help="Who approves; saved in the record."
     )
 
     # `nora prompt sync` — issue #45 WU-3 — declarative Open WebUI sync.
@@ -182,6 +192,31 @@ def _dispatch_hitl_mint(args: argparse.Namespace) -> int:
     payload = token.model_dump(mode="json")
     sys.stdout.write(json.dumps(payload) + "\n")
     sys.stdout.flush()
+    return 0
+
+
+def _dispatch_hitl_approve(args: argparse.Namespace) -> int:
+    """Show one stored change and approve it if the person types ``yes``.
+
+    Returns 0 when approved, 1 when not approved, 2 on error.
+    """
+    from nora.config import Settings
+    from nora.drivers.exceptions import AutonomousMutationRejected
+    from nora.hitl.proposals import ProposalStore
+
+    try:
+        store = ProposalStore.from_settings(Settings())
+        proposal = store.pending(args.reference)
+        sys.stdout.write(f"{proposal.message}\n\nType yes to approve: ")
+        sys.stdout.flush()
+        if sys.stdin.readline().strip().lower() != "yes":
+            sys.stdout.write("Not approved.\n")
+            return 1
+        store.approve(proposal.reference, args.operator_id)
+    except AutonomousMutationRejected as exc:
+        sys.stderr.write(f"nora: {exc}\n")
+        return 2
+    sys.stdout.write(f"Approved {proposal.reference}. Tell the assistant to continue.\n")
     return 0
 
 
@@ -310,9 +345,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # `nora hitl [mint]` → operator-facing mint.
     if args.subcommand == "hitl":
+        if args.hitl_command == "approve":
+            return _dispatch_hitl_approve(args)
         if args.hitl_command != "mint":
             # `nora hitl` with no sub-command — print hitl help.
-            sys.stderr.write("nora hitl: missing sub-command (expected `mint`)\n")
+            sys.stderr.write("nora hitl: missing sub-command (expected `approve` or `mint`)\n")
             sys.exit(2)
         return _dispatch_hitl_mint(args)
 

@@ -22,8 +22,18 @@ Call the tool without `approval_token`. NORA asks the signed-in person in a dial
 - The answer goes straight to NORA. Never answer for the person or claim they approved.
 - The approval covers this call only. Another call asks again.
 - If the error says `not approved`, nothing was changed. Do not retry unless the operator asks for it again.
-- If NORA cannot ask, the error says why (the client has no dialogs, or the user identity is missing or expired). Report it to the operator.
+- If NORA cannot ask, the error says why and gives a reference. See "Approval reference".
 - The intervention record states who approved and how (`approved_by`, `approval_method`).
+
+## Approval reference
+
+When NORA cannot show a dialog, the error includes a reference such as `K7QF-9M2X`.
+
+1. Show the operator the change and the command `nora hitl approve <reference>`.
+2. Wait until the operator says they approved it.
+3. Repeat the same call, with the same parameters, adding `approval_reference`.
+
+The reference covers that exact change, once. If it is unknown, expired, already used or for a different change, the error says which. Never invent a reference, and never send it together with `approval_token`.
 
 ## HITL token contract
 
@@ -50,6 +60,7 @@ Applies only when the operator gives you a token.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `device_id` | `string` | yes | Inventory device id (the AP). |
+| `approval_reference` | `string \| null` | no | Reference of a change the operator approved with `nora hitl approve`. |
 | `approval_token` | `string \| null` | no | Leave it out to ask the person in a dialog. Otherwise, the JSON-encoded `HitlApprovalToken` the operator created with `nora hitl mint`. |
 | `target_frequency_mhz` | `float` | yes | Requested carrier frequency in MHz. Must be in the band the radio supports (see "Target band check"). |
 | `sm_communities` | `dict[str, str] \| null` | no | Per-SM community overrides for heterogeneous sectors (issue #62 WU-4). Keys may be SM **IP addresses** OR **LUIDs**; resolution order is **IP first, then LUID, then inventory** (operator decision 2026-09-19 — the MCP tool emits IP-targeted SETs, so IP is the natural key). `None` or `{}` falls back to the legacy behaviour (inventory communities only). Each override replaces the SM's inventory community for the wire path only — inventory state is NOT mutated. |

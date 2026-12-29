@@ -45,6 +45,7 @@ IPs, hostnames, serials, or credentials.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -67,8 +68,9 @@ from nora.drivers.snmp_pmp450i.band_plan import (
 from nora.drivers.snmp_pmp450i.subscribers import (
     fetch_sm_table,
 )
-from nora.hitl.chat_approval import ApprovalRequest, ChatApproval, approval_note
-from nora.hitl.tokens import HitlApprovalToken, consume_approval_token, verify_approval_token
+from nora.hitl.chat_approval import ApprovalRequest
+from nora.hitl.gate import Approval, approval_note, spend_approval
+from nora.hitl.tokens import verify_approval_token
 from nora.intervention_writer.writer import save_intervention_record
 
 if TYPE_CHECKING:
@@ -931,7 +933,7 @@ def fetch_migrate(
     target_frequency_mhz: float,
     settings: "Settings | None" = None,
     sm_communities: "dict[str, str] | None" = None,
-    request_approval: "Callable[[ApprovalRequest], ChatApproval] | None" = None,
+    request_approval: "Callable[[ApprovalRequest], Approval] | None" = None,
 ) -> dict[str, Any]:
     """Run the HITL-gated RF migration for ``device_id``.
 
@@ -1058,7 +1060,7 @@ def fetch_migrate(
     # sourced from `Settings.nora_hitl_signing_key`; lazy fail-closed
     # if empty.
     signing_key = getattr(settings, "nora_hitl_signing_key", None) if settings is not None else None
-    approval: HitlApprovalToken | ChatApproval
+    approval: Approval
     if approval_token or request_approval is None:
         approval = verify_approval_token(approval_token, signing_key=signing_key)
     else:
@@ -1070,6 +1072,7 @@ def fetch_migrate(
                     ("New frequency", f"{target_frequency_mhz} MHz"),
                     ("SNMP community overrides", str(len(sm_communities or {}))),
                 ),
+                parameters=json.dumps(sm_communities or {}, sort_keys=True),
             )
         )
 
@@ -1114,8 +1117,8 @@ def fetch_migrate(
 
         # Nothing has changed yet: earlier failures keep the approval.
         # A dry run changes nothing, so it does not spend it either.
-        if hasattr(client, "set") and isinstance(approval, HitlApprovalToken):
-            consume_approval_token(approval)
+        if hasattr(client, "set"):
+            spend_approval(approval)
 
         # 7. Migrate ONLINE_ACTIVE subscribers FIRST.
         online_count = 0

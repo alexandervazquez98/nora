@@ -60,8 +60,9 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from nora.hitl.chat_approval import ApprovalRequest, ChatApproval, approval_note
-from nora.hitl.tokens import HitlApprovalToken, consume_approval_token, verify_approval_token
+from nora.hitl.chat_approval import ApprovalRequest
+from nora.hitl.gate import Approval, approval_note, spend_approval
+from nora.hitl.tokens import verify_approval_token
 from nora.intervention_writer.writer import save_intervention_record
 
 if TYPE_CHECKING:
@@ -200,7 +201,7 @@ def fetch_reboot(
     approval_token: str | None,
     settings: "Settings | None" = None,
     force: bool = False,
-    request_approval: "Callable[[ApprovalRequest], ChatApproval] | None" = None,
+    request_approval: "Callable[[ApprovalRequest], Approval] | None" = None,
 ) -> dict[str, Any]:
     """Run the HITL-gated reboot for ``device_id``.
 
@@ -239,7 +240,7 @@ def fetch_reboot(
     # Without a token the person is asked later, and only if the firmware
     # needs the reboot.
     signing_key = getattr(settings, "nora_hitl_signing_key", None) if settings is not None else None
-    approval: HitlApprovalToken | ChatApproval | None = None
+    approval: Approval | None = None
     if approval_token or request_approval is None:
         approval = verify_approval_token(approval_token, signing_key=signing_key)
 
@@ -319,8 +320,8 @@ def fetch_reboot(
         # ``_writable_client_factory`` above.
         has_set = hasattr(client, "set")
         if has_set:
-            if isinstance(approval, HitlApprovalToken):
-                consume_approval_token(approval)
+            assert approval is not None  # step 1 or step 4 got it
+            spend_approval(approval)
             set_calls: list[str] = []
             try:
                 # Per the 25.x MIB: fullReboot(2) on 450i hardware

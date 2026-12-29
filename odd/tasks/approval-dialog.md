@@ -15,8 +15,9 @@ Delivery: `ask-on-risk`, one PR per task. Tests: `.venv/bin/python -m pytest -q 
 
 ## Tasks
 
-- [ ] T1 (S1, S2): dialog for migration and reboot. Inline. Code, tests and docs done; pending the native review.
-- [ ] T2 (S3, S4, S5): stored change proposals, `nora hitl approve <reference>`, removal of tokens and `hitl_mint_token`. Inline.
+- [x] T1 (S1, S2): dialog for migration and reboot. Inline. `01c6581`, `01df8df`, PR #136.
+- [ ] T2a (S4, S5): stored change proposals and `nora hitl approve <reference>`. Inline. Branch `feat/approval-reference`, on top of T1. Reviewed; pending the PR.
+- [ ] T2b (S3): removal of tokens and `hitl_mint_token`. Inline.
 - [ ] T3 (S6): spectrum sweep. Inline.
 - [ ] T4 (S7): prompt and simulation. Inline.
 
@@ -30,3 +31,4 @@ Delivery: `ask-on-risk`, one PR per task. Tests: `.venv/bin/python -m pytest -q 
 - **T1 risk:** item 2 (who can authorize radio changes) and item 3 (`approval_token` becomes optional). Native review due before the PR.
 - **2026-12-29:** the user added the `.env.example` line; the full suite passes.
 - **T1 native review (2026-12-29):** approved and acknowledged at `01c6581` with 5 non-blocking findings. All addressed in the next commit: the firmware vote is read again after the approval, 30 s of clock leeway, `pyjwt>=2.10.1`, one asserted reason per identity failure, and the exposure of the signed identity documented.
+- **T2a native review (2026-12-29):** one critical finding (a reference sent with a token was ignored), corrected in `fix(hitl): reject a call with both a token and a reference`, validated and acknowledged. Its remaining minor findings are fixed in the next commit: the stored change is sealed, an existing approvals file is opened only by SQLite, and storage failures say why.
