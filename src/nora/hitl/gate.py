@@ -41,6 +41,15 @@ def request_approval(
         ) from None
 
 
+def reject_two_approvals(token: str | None, reference: str | None) -> None:
+    """Refuse a call with both, instead of silently ignoring one."""
+    if token and reference:
+        raise AutonomousMutationRejected(
+            "autonomous device mutation rejected: send approval_reference or "
+            "approval_token, not both. Nothing was changed."
+        )
+
+
 def spend_approval(approval: Approval) -> None:
     """Use up an approval; call it right before the first SET."""
     if isinstance(approval, HitlApprovalToken):
@@ -61,4 +70,10 @@ def approval_note(approval: Approval | None) -> str:
     return f"; approved_by={approval.operator_id!r}; approval_method={method}"
 
 
-__all__ = ["Approval", "approval_note", "request_approval", "spend_approval"]
+__all__ = [
+    "Approval",
+    "approval_note",
+    "reject_two_approvals",
+    "request_approval",
+    "spend_approval",
+]

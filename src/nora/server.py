@@ -478,8 +478,9 @@ def snmp_migrate_radio_frequency(
     only the source label.
     """
     from nora.drivers.snmp_pmp450i.migrate import fetch_migrate
-    from nora.hitl.gate import request_approval
+    from nora.hitl.gate import reject_two_approvals, request_approval
 
+    reject_two_approvals(approval_token, approval_reference)
     driver = get_driver()
     settings = get_runtime_state()
     result = fetch_migrate(
@@ -837,8 +838,9 @@ def snmp_reboot_radio(
             loudly).
     """
     from nora.drivers.snmp_pmp450i.reboot import fetch_reboot
-    from nora.hitl.gate import request_approval
+    from nora.hitl.gate import reject_two_approvals, request_approval
 
+    reject_two_approvals(approval_token, approval_reference)
     driver = get_driver()
     settings = get_runtime_state()
     result = fetch_reboot(

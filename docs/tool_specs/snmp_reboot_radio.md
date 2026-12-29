@@ -41,7 +41,7 @@ When NORA cannot show a dialog, the error includes a reference such as `K7QF-9M2
 2. Wait until the operator says they approved it.
 3. Repeat the same call, with the same parameters, adding `approval_reference`.
 
-The reference covers that exact change, once. If it is unknown, expired, already used or for a different change, the error says which. Never invent a reference.
+The reference covers that exact change, once. If it is unknown, expired, already used or for a different change, the error says which. Never invent a reference, and never send it together with `approval_token`.
 
 ## HITL token contract
 

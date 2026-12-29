@@ -69,6 +69,11 @@ once, also with simultaneous calls and after a restart.
   or for a different change
 - THEN `AutonomousMutationRejected` says which AND zero SET frames are sent
 
+#### Scenario: a token and a reference together
+
+- WHEN a call carries both `approval_token` and `approval_reference`
+- THEN it is rejected, zero SET frames are sent AND neither is spent
+
 #### Scenario: repeated guesses
 
 - GIVEN 10 unknown references within 15 minutes
