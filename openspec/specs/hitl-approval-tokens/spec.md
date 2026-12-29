@@ -49,6 +49,32 @@ and the intervention record SHALL name who approved.
 - THEN `AutonomousMutationRejected` is raised with the literal rejection
   message followed by the reason AND no dialog is shown
 
+### Requirement: Approval Reference
+
+When NORA cannot ask in a dialog, it SHALL store the change and return a
+random reference. `nora hitl approve <reference>` SHALL show the change
+and approve it only after the person types `yes`. An approval SHALL be
+signed, bound to every parameter of the call, limited in time and usable
+once, also with simultaneous calls and after a restart.
+
+#### Scenario: approved reference
+
+- GIVEN a reference approved with `nora hitl approve`
+- WHEN the same call is repeated with `approval_reference`
+- THEN the change is sent AND the record carries `approval_method=terminal`
+
+#### Scenario: rejected reference
+
+- WHEN the reference is unknown, expired, already used, not approved yet,
+  or for a different change
+- THEN `AutonomousMutationRejected` says which AND zero SET frames are sent
+
+#### Scenario: repeated guesses
+
+- GIVEN 10 unknown references within 15 minutes
+- WHEN any reference is sent
+- THEN it is rejected until that time passes
+
 ### Requirement: HMAC-SHA256 Mint Signature
 
 `mint_token(operator_id, *, ttl_seconds=900)` SHALL compute the

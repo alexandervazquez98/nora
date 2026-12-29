@@ -502,6 +502,38 @@ Good to know:
   that is in Open WebUI.
 - `NORA_HITL_TOKEN_TTL_SECONDS=0` also turns the dialogs off.
 
+### Approve a change in the terminal
+
+When NORA cannot show a dialog, it stores the change and answers with a
+reference such as `K7QF-9M2X`. The operator reviews that exact change and
+approves it on the NORA server:
+
+```bash
+nora hitl approve K7QF-9M2X --operator-id alice
+# Reboot radio
+# Radio: ap-1 (192.0.2.10)
+# ...
+# Type yes to approve:
+```
+
+Then the operator tells the assistant to continue, and the model repeats
+the call with the reference.
+
+- A reference covers one change, once. Another radio, frequency or
+  community needs a new one.
+- It lasts `NORA_HITL_TOKEN_TTL_SECONDS` (15 minutes by default), counted
+  again from the approval.
+- The reference does not approve anything by itself, so it can appear in
+  the chat.
+- After 10 unknown references in 15 minutes, NORA rejects all references
+  until that time passes.
+- Used references stay used after a restart.
+
+The server and the command must share `NORA_APPROVALS_PATH` (default
+`./var/approvals.db`, relative to where each one starts) and
+`NORA_HITL_SIGNING_KEY`. Run the command as the same system user as NORA:
+the file is readable only by its owner.
+
 ### Single-use tokens
 
 Each token authorises one migration or one reboot. NORA spends it right

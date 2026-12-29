@@ -15,8 +15,9 @@ Delivery: `ask-on-risk`, one PR per task. Tests: `.venv/bin/python -m pytest -q 
 
 ## Tasks
 
-- [ ] T1 (S1, S2): dialog for migration and reboot. Inline. Code, tests and docs done; pending the native review.
-- [ ] T2 (S3, S4, S5): stored change proposals, `nora hitl approve <reference>`, removal of tokens and `hitl_mint_token`. Inline.
+- [x] T1 (S1, S2): dialog for migration and reboot. Inline. `01c6581`, `01df8df`, PR #136.
+- [ ] T2a (S4, S5): stored change proposals and `nora hitl approve <reference>`. Inline. Branch `feat/approval-reference`, on top of T1. Pending the native review.
+- [ ] T2b (S3): removal of tokens and `hitl_mint_token`. Inline.
 - [ ] T3 (S6): spectrum sweep. Inline.
 - [ ] T4 (S7): prompt and simulation. Inline.
 

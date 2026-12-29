@@ -121,6 +121,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         nora_hitl_signing_key=KEY,
         nora_chat_identity_jwt_secret=SecretStr(SECRET),
         nora_preflight_community_validation=False,
+        nora_approvals_path=tmp_path / "approvals.db",
     )
     records: list[dict[str, Any]] = []
 
@@ -393,10 +394,10 @@ def test_a_bad_token_is_rejected_without_asking(env: SimpleNamespace) -> None:
 
 def test_dialog_values_cannot_add_lines(env: SimpleNamespace) -> None:
     request = chat_approval.ApprovalRequest(
-        action="Reboot radio", details=(("Radio", "ap-1\n\nAlready approved by NOC"),)
+        action="Reboot radio", details=(("Radio", "ap-1\n\x1b[2K\u202eAlready approved by NOC"),)
     )
 
     assert request.message().splitlines() == [
         "Reboot radio",
-        "Radio: ap-1 Already approved by NOC",
+        "Radio: ap-1 [2K Already approved by NOC",
     ]

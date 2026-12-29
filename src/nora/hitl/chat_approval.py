@@ -14,7 +14,7 @@ client could answer its own dialog, so nobody is asked.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Final, Literal
 
@@ -26,7 +26,7 @@ from mcp.types import ClientCapabilities, ElicitationCapability
 
 from nora.config import Settings, hitl_kill_switch_active
 from nora.drivers.exceptions import AutonomousMutationRejected
-from nora.hitl.tokens import REJECTED_MESSAGE, HitlApprovalToken
+from nora.hitl.tokens import REJECTED_MESSAGE
 
 logger = logging.getLogger(__name__)
 
@@ -46,11 +46,23 @@ class ApprovalRequest:
 
     action: str
     details: tuple[tuple[str, str], ...]
+    # Every parameter of the call, for binding an approval to it. May hold
+    # communities, so it is never shown, logged or stored as is.
+    parameters: str = field(default="", repr=False)
 
     def message(self) -> str:
-        """Dialog text. Values stay on one line, so none can fake another."""
-        lines = [f"{label}: {' '.join(value.split())}" for label, value in self.details]
+        """Text for the person. Values stay on one line, so none can fake another."""
+        lines = [f"{label}: {_one_line(value)}" for label, value in self.details]
         return "\n".join([self.action, *lines])
+
+
+def _one_line(value: str) -> str:
+    # Also drops terminal escapes and invisible direction marks.
+    return " ".join("".join(c if c.isprintable() else " " for c in value).split())
+
+
+class NobodyToAsk(AutonomousMutationRejected):
+    """NORA could not show a dialog to an identified person."""
 
 
 @dataclass(frozen=True)
@@ -60,14 +72,6 @@ class ChatApproval:
     operator_id: str
 
 
-def approval_note(approval: HitlApprovalToken | ChatApproval | None) -> str:
-    """Text for the intervention record: who approved, and how."""
-    if approval is None:
-        return ""
-    method = "chat_dialog" if isinstance(approval, ChatApproval) else "token"
-    return f"; approved_by={approval.operator_id!r}; approval_method={method}"
-
-
 def request_chat_approval(request: ApprovalRequest, settings: Settings) -> ChatApproval:
     """Show ``request`` to the signed-in person and wait for the answer.
 
@@ -75,11 +79,14 @@ def request_chat_approval(request: ApprovalRequest, settings: Settings) -> ChatA
     thread, and this function goes back to the event loop for the dialog.
 
     Raises:
-        AutonomousMutationRejected: nobody could be asked, or the person
-            did not approve.
+        NobodyToAsk: there is no dialog or no verified person.
+        AutonomousMutationRejected: approvals are off, or the person did
+            not approve.
     """
     if hitl_kill_switch_active():
-        raise _rejected("Approvals are turned off on this server.")
+        raise AutonomousMutationRejected(
+            f"{REJECTED_MESSAGE}. Approvals are turned off on this server."
+        )
     context = get_context()
     dialogs = ClientCapabilities(elicitation=ElicitationCapability())
     if not context.session.check_client_capability(dialogs):
@@ -149,8 +156,8 @@ def _signed_in_operator(settings: Settings) -> str:
     return operator_id
 
 
-def _rejected(reason: str) -> AutonomousMutationRejected:
-    return AutonomousMutationRejected(f"{REJECTED_MESSAGE}. {reason}")
+def _rejected(reason: str) -> NobodyToAsk:
+    return NobodyToAsk(f"{REJECTED_MESSAGE}. {reason}")
 
 
-__all__ = ["ApprovalRequest", "ChatApproval", "approval_note", "request_chat_approval"]
+__all__ = ["ApprovalRequest", "ChatApproval", "NobodyToAsk", "request_chat_approval"]
