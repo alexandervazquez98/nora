@@ -56,11 +56,12 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from nora.hitl.tokens import consume_approval_token, verify_approval_token
+from nora.hitl.chat_approval import ApprovalRequest, ChatApproval, approval_note
+from nora.hitl.tokens import HitlApprovalToken, consume_approval_token, verify_approval_token
 from nora.intervention_writer.writer import save_intervention_record
 
 if TYPE_CHECKING:
@@ -176,6 +177,22 @@ def _utc_now_iso() -> str:
 # ---------------------------------------------------------------------------
 
 
+def _read_reboot_vote(client: Any, oid: str) -> tuple[int | None, bool]:
+    """Read the firmware's vote, then close ``client``.
+
+    Returns ``(vote, unreadable)``; any wire failure counts as unreadable.
+    """
+    try:
+        return _coerce_int(client.get_oid(oid)), False
+    except Exception:  # noqa: BLE001 - all wire failures fail-closed
+        return None, True
+    finally:
+        try:
+            client.close()
+        except Exception:  # pragma: no cover - close is best-effort
+            pass
+
+
 def fetch_reboot(
     *,
     driver: Any,
@@ -183,6 +200,7 @@ def fetch_reboot(
     approval_token: str | None,
     settings: "Settings | None" = None,
     force: bool = False,
+    request_approval: "Callable[[ApprovalRequest], ChatApproval] | None" = None,
 ) -> dict[str, Any]:
     """Run the HITL-gated reboot for ``device_id``.
 
@@ -198,6 +216,8 @@ def fetch_reboot(
         force: When ``True``, skip the ``rebootIfRequired`` vote
             and emit the SET unconditionally. Default ``False`` —
             the firmware's vote is the authoritative signal.
+        request_approval: Asks a person to approve. Used only when
+            ``approval_token`` is empty.
 
     Returns:
         A dict matching the :class:`RebootResult` schema. On a
@@ -214,10 +234,14 @@ def fetch_reboot(
         LookupError: the catalog entry does not carry the
             ``reboot`` or ``rebootIfRequired`` OID names.
     """
-    # 1. HITL gate — fires FIRST. The signing key is sourced from
-    # `Settings.nora_hitl_signing_key`; lazy fail-closed if empty.
+    # 1. HITL gate — a token is checked FIRST. The signing key is sourced
+    # from `Settings.nora_hitl_signing_key`; lazy fail-closed if empty.
+    # Without a token the person is asked later, and only if the firmware
+    # needs the reboot.
     signing_key = getattr(settings, "nora_hitl_signing_key", None) if settings is not None else None
-    approval = verify_approval_token(approval_token, signing_key=signing_key)
+    approval: HitlApprovalToken | ChatApproval | None = None
+    if approval_token or request_approval is None:
+        approval = verify_approval_token(approval_token, signing_key=signing_key)
 
     # 2. Resolve device + catalog.
     device = driver._inventory.get(device_id)  # noqa: SLF001 — internal API
@@ -252,24 +276,29 @@ def fetch_reboot(
     # implement ``WritableSnmpClient``. The
     # ``rebootIfRequired`` GET is read-only and works on any client.
     client = driver._writable_client_factory(device)  # noqa: SLF001 — internal API
-    firmware_vote: int | None = None
-    vote_unreadable = False
-    try:
-        try:
-            raw_vote = client.get_oid(reboot_if_required_dotted)
-            firmware_vote = _coerce_int(raw_vote)
-        except Exception:  # noqa: BLE001 - all wire failures fail-closed
-            vote_unreadable = True
-            firmware_vote = None
-    finally:
-        try:
-            client.close()
-        except Exception:  # pragma: no cover - close is best-effort
-            pass
+    firmware_vote, vote_unreadable = _read_reboot_vote(client, reboot_if_required_dotted)
 
     # 4. Decide whether to emit the SET.
     should_reboot = bool(force) or vote_unreadable or firmware_vote == _REBOOT_REQUIRED
-    if not should_reboot and firmware_vote == _REBOOT_NOT_REQUIRED:
+    needs_no_reboot = not should_reboot and firmware_vote == _REBOOT_NOT_REQUIRED
+    if approval is None and not needs_no_reboot:
+        assert request_approval is not None  # no token: checked in step 1
+        approval = request_approval(
+            ApprovalRequest(
+                action="Reboot radio",
+                details=(
+                    ("Radio", f"{device_id} ({device.host})"),
+                    ("Effect", "drops every subscriber on the sector for about 2 minutes"),
+                ),
+            )
+        )
+        # The dialog can stay open for minutes: someone else may have
+        # rebooted the radio meanwhile, so ask the firmware again.
+        client = driver._writable_client_factory(device)  # noqa: SLF001 — internal API
+        firmware_vote, vote_unreadable = _read_reboot_vote(client, reboot_if_required_dotted)
+        should_reboot = bool(force) or vote_unreadable or firmware_vote == _REBOOT_REQUIRED
+        needs_no_reboot = not should_reboot and firmware_vote == _REBOOT_NOT_REQUIRED
+    if needs_no_reboot:
         # Firmware says no — return without emitting any SET frame.
         result = RebootResult(
             device_id=str(getattr(device, "host", device_id)),
@@ -290,7 +319,8 @@ def fetch_reboot(
         # ``_writable_client_factory`` above.
         has_set = hasattr(client, "set")
         if has_set:
-            consume_approval_token(approval)
+            if isinstance(approval, HitlApprovalToken):
+                consume_approval_token(approval)
             set_calls: list[str] = []
             try:
                 # Per the 25.x MIB: fullReboot(2) on 450i hardware
@@ -363,7 +393,7 @@ def fetch_reboot(
         f"reason={result.reason or 'n/a'}; "
         f"firmware_vote={result.firmware_vote}; "
         f"would_set={result.would_set!r}; set_calls={result.set_calls!r}"
-    )
+    ) + approval_note(approval)
     save_status: dict[str, Any] = {}
     try:
         if settings is None:

@@ -114,6 +114,10 @@ class Settings(BaseSettings):
     # (`mint_token` / `verify_approval_token`); Tier-0 / Tier-1 boot
     # proceeds regardless.
     nora_hitl_signing_key: SecretStr | None = None
+    # Secret shared with Open WebUI (`FORWARD_USER_INFO_HEADER_JWT_SECRET`)
+    # to verify who answers an approval dialog. Needs at least 32 bytes;
+    # empty means dialogs are off.
+    nora_chat_identity_jwt_secret: SecretStr | None = None
     # WU-4 / PR #44 follow-up plan: gate for the `hitl_mint_token` MCP
     # admin tool. Per user decision 2026-09-17, default is True (ON)
     # so NOC operators without terminal access can mint tokens from

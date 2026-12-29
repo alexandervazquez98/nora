@@ -1,6 +1,6 @@
 ---
 name: snmp_reboot_radio
-description: Reboot a PMP 450i radio after a band-class-crossing frequency migration. Tier-2 server-side gate requires a valid HMAC-signed HITL approval token BEFORE any wire frame.
+description: Reboot a PMP 450i radio after a band-class-crossing frequency migration. Tier-2 server-side gate requires a person's approval, in a dialog or with an HMAC-signed HITL token, BEFORE any SET frame.
 tier: 2
 requires_hitl_token: true
 ---
@@ -23,7 +23,20 @@ Per the WU-3 (`pr44-followups.md`) pattern: when the SNMP client lacks `apply_oi
 
 The tool emits exactly one `POST_INTERVENTION` intervention record per completion (rebooted / skipped / dry-run), mirroring the slice-4 contract for `MigrationResult` / `POST_MIGRATION_VERIFIED`.
 
+## Approval dialog
+
+Call the tool without `approval_token`. NORA asks the signed-in person in a dialog that shows the radio and the effect of the reboot. No dialog appears when the firmware says no reboot is needed. NORA checks again after the approval, and skips the reboot if the radio no longer needs it.
+
+- The answer goes straight to NORA. Never answer for the person or claim they approved.
+- The approval covers this call only. Another call asks again.
+- If the error says `not approved`, nothing was changed. Do not retry unless the operator asks for it again.
+- If NORA cannot ask, the error says why (the client has no dialogs, or the user identity is missing or expired). Report it to the operator.
+- The intervention record states who approved and how (`approved_by`, `approval_method`).
+
 ## HITL token contract
+
+Applies only when the operator gives you a token.
+
 
 - The token is HMAC-SHA256-signed over the frozen canonical tuple payload `f"{operator_id}|{issued_at_iso8601}|{expires_at_iso8601}|{token}"` (see `nora.hitl.tokens`).
 - The signing key is sourced from `Settings.nora_hitl_signing_key: SecretStr` — lazy fail-closed when empty.
@@ -36,8 +49,7 @@ The tool emits exactly one `POST_INTERVENTION` intervention record per completio
 
 - `device_id` must resolve in `Inventory`. The radio's IP is accepted too, when exactly one device has it.
 - The catalog entry for `(vendor, model, firmware)` must include both `reboot` and `rebootIfRequired` OID names (catalog v2 ships both).
-- A valid `approval_token` produced by `nora hitl mint --operator-id <id> --ttl-seconds <n>`.
-- `Settings.nora_hitl_signing_key` is non-empty.
+- A chat client with approval dialogs and a signed user identity, or a valid `approval_token` produced by `nora hitl mint --operator-id <id> --ttl-seconds <n>` (needs `Settings.nora_hitl_signing_key`).
 - The orchestrator has surfaced the pre-flight community validation result for the AP and the operator has confirmed the migration.
 
 ## Inputs
@@ -45,7 +57,7 @@ The tool emits exactly one `POST_INTERVENTION` intervention record per completio
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `device_id` | `string` | yes | Inventory device id (the AP). |
-| `approval_token` | `string` | yes | JSON-encoded `HitlApprovalToken` minted by `nora hitl mint`. |
+| `approval_token` | `string \| null` | no | Leave it out to ask the person in a dialog. Otherwise, the JSON-encoded `HitlApprovalToken` the operator created with `nora hitl mint`. |
 
 ## Outputs
 
@@ -55,7 +67,7 @@ Typed dict matching `RebootResult`: `device_id`, `rebooted`, `reason`, `firmware
 
 ## Failure modes
 
-- `AutonomousMutationRejected` — missing / invalid / expired / already used / kill-switched token, or signature mismatch. **Zero SET frames.**
+- `AutonomousMutationRejected` — the person did not approve, NORA could not ask, or missing / invalid / expired / already used / kill-switched token, or signature mismatch. **Zero SET frames.**
 - `DeviceNotFoundError` — unknown `device_id`.
 - `AmbiguousDeviceError` — an IP was given and several devices share it. Ask the operator which `device_id` to use.
 - `CatalogNotFoundError` — missing catalog.

@@ -1,6 +1,6 @@
 ---
 name: snmp_migrate_radio_frequency
-description: Migrate a PMP 450i AP to a target carrier frequency. Tier-2 server-side gate requires a valid HMAC-signed HITL approval token BEFORE any wire frame.
+description: Migrate a PMP 450i AP to a target carrier frequency. Tier-2 server-side gate requires a person's approval, in a dialog or with an HMAC-signed HITL token, BEFORE any SET frame.
 tier: 2
 requires_hitl_token: true
 ---
@@ -15,7 +15,20 @@ requires_hitl_token: true
 
 Make-before-break order (ONLINE_ACTIVE → ACTIVE_DEGRADED → AP carrier) with `PRE_EXISTING_OFFLINE` SMs excluded. A `threading.Timer` watchdog armed after the AP SET frame reverts the SET frame on loss-of-management. The tool emits exactly one `POST_MIGRATION` intervention record per completion (success or rollback).
 
+## Approval dialog
+
+Call the tool without `approval_token`. NORA asks the signed-in person in a dialog that shows the radio and the new frequency. It appears only after the band check and the community pre-flight pass.
+
+- The answer goes straight to NORA. Never answer for the person or claim they approved.
+- The approval covers this call only. Another call asks again.
+- If the error says `not approved`, nothing was changed. Do not retry unless the operator asks for it again.
+- If NORA cannot ask, the error says why (the client has no dialogs, or the user identity is missing or expired). Report it to the operator.
+- The intervention record states who approved and how (`approved_by`, `approval_method`).
+
 ## HITL token contract
+
+Applies only when the operator gives you a token.
+
 
 - The token is HMAC-SHA256-signed over the frozen canonical tuple payload
   `f"{operator_id}|{issued_at_iso8601}|{expires_at_iso8601}|{token}"` (see `nora.hitl.tokens`).
@@ -30,15 +43,14 @@ Make-before-break order (ONLINE_ACTIVE → ACTIVE_DEGRADED → AP carrier) with 
 
 - `device_id` must resolve in `Inventory`. The radio's IP is accepted too, when exactly one device has it.
 - The catalog entry for `(vendor, model, firmware)` must include the migration OID branch (`migrateCarrierFrequency`, `migratePriorCarrierFrequency`).
-- A valid `approval_token` produced by `nora hitl mint --operator-id <id> --ttl-seconds <n>`.
-- `Settings.nora_hitl_signing_key` is non-empty.
+- A chat client with approval dialogs and a signed user identity, or a valid `approval_token` produced by `nora hitl mint --operator-id <id> --ttl-seconds <n>` (needs `Settings.nora_hitl_signing_key`).
 
 ## Inputs
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `device_id` | `string` | yes | Inventory device id (the AP). |
-| `approval_token` | `string` | yes | JSON-encoded `HitlApprovalToken` minted by `nora hitl mint`. |
+| `approval_token` | `string \| null` | no | Leave it out to ask the person in a dialog. Otherwise, the JSON-encoded `HitlApprovalToken` the operator created with `nora hitl mint`. |
 | `target_frequency_mhz` | `float` | yes | Requested carrier frequency in MHz. Must be in the band the radio supports (see "Target band check"). |
 | `sm_communities` | `dict[str, str] \| null` | no | Per-SM community overrides for heterogeneous sectors (issue #62 WU-4). Keys may be SM **IP addresses** OR **LUIDs**; resolution order is **IP first, then LUID, then inventory** (operator decision 2026-09-19 — the MCP tool emits IP-targeted SETs, so IP is the natural key). `None` or `{}` falls back to the legacy behaviour (inventory communities only). Each override replaces the SM's inventory community for the wire path only — inventory state is NOT mutated. |
 
@@ -62,7 +74,7 @@ Typed dict matching `MigrationResult`: `rolled_back`, `reason`, `pre_existing_of
 
 ## Failure modes
 
-- `AutonomousMutationRejected` — missing / invalid / expired / already used / kill-switched token, or signature mismatch. **Zero SET frames.**
+- `AutonomousMutationRejected` — the person did not approve, NORA could not ask, or missing / invalid / expired / already used / kill-switched token, or signature mismatch. **Zero SET frames.**
 - `TargetFrequencyOutOfBand` — the radio cannot use the target frequency. The message states the radio's limit. Report it to the operator and ask for another frequency; do not choose one or retry with a new token. **Zero SET frames.**
 - `DeviceNotFoundError` — unknown `device_id`.
 - `AmbiguousDeviceError` — an IP was given and several devices share it. Ask the operator which `device_id` to use.

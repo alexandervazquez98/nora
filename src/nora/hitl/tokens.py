@@ -22,7 +22,7 @@ Scope:
   → :class:`AutonomousMutationRejected` with the literal message. NO
   dual-verify window — the forgeability gap is closed.
 
-The literal ``_REJECTED_MESSAGE`` string is the contract seam; the
+The literal ``REJECTED_MESSAGE`` string is the contract seam; the
 spec ``pmp450i-radio-tools/spec.md`` sub-cluster 3 requirement "Approval
 Token Contract" pins the wording verbatim.
 """
@@ -46,7 +46,7 @@ from nora.drivers.exceptions import AutonomousMutationRejected
 # stays green across the chain. The spec
 # ``pmp450i-radio-tools/spec.md`` sub-cluster 3 requirement "Approval
 # Token Contract" pins the wording.
-_REJECTED_MESSAGE: Final[str] = "autonomous device mutation rejected: HITL approval token required"
+REJECTED_MESSAGE: Final[str] = "autonomous device mutation rejected: HITL approval token required"
 _USED_MESSAGE: Final[str] = (
     "autonomous device mutation rejected: HITL approval token already used. "
     "This request changed nothing, but the earlier one may have: check the radio, "
@@ -107,13 +107,13 @@ def _canonical_payload(
 def _coerce_key_bytes(signing_key: SecretStr | str | None) -> bytes:
     """Coerce a signing-key source to bytes; raise if empty (lazy fail-closed)."""
     if signing_key is None:
-        raise AutonomousMutationRejected(_REJECTED_MESSAGE)
+        raise AutonomousMutationRejected(REJECTED_MESSAGE)
     if isinstance(signing_key, SecretStr):
         raw = signing_key.get_secret_value()
     else:
         raw = str(signing_key)
     if not raw:
-        raise AutonomousMutationRejected(_REJECTED_MESSAGE)
+        raise AutonomousMutationRejected(REJECTED_MESSAGE)
     return raw.encode("utf-8")
 
 
@@ -196,7 +196,7 @@ def verify_approval_token(
     Missing, empty, syntactically-bogus, expired, kill-switched, or
     signature-mismatched tokens raise
     :class:`AutonomousMutationRejected` with the **literal** message
-    pinned in :data:`_REJECTED_MESSAGE`. The exception fires before any
+    pinned in :data:`REJECTED_MESSAGE`. The exception fires before any
     caller can emit an SNMP SET frame.
 
     Args:
@@ -216,27 +216,27 @@ def verify_approval_token(
             ``tests/test_hitl_tokens.py::migrate_autonomous_call_raises_autonomous_mutation_rejected``.
     """
     if not token:
-        raise AutonomousMutationRejected(_REJECTED_MESSAGE)
+        raise AutonomousMutationRejected(REJECTED_MESSAGE)
 
     if hitl_kill_switch_active():
-        raise AutonomousMutationRejected(_REJECTED_MESSAGE)
+        raise AutonomousMutationRejected(REJECTED_MESSAGE)
 
     try:
         parsed = json.loads(token)
     except (TypeError, ValueError):
-        raise AutonomousMutationRejected(_REJECTED_MESSAGE) from None
+        raise AutonomousMutationRejected(REJECTED_MESSAGE) from None
 
     if not isinstance(parsed, dict):
-        raise AutonomousMutationRejected(_REJECTED_MESSAGE)
+        raise AutonomousMutationRejected(REJECTED_MESSAGE)
 
     try:
         verified = HitlApprovalToken.model_validate(parsed)
     except Exception:  # noqa: BLE001 — any parse/validation miss is a rejection
-        raise AutonomousMutationRejected(_REJECTED_MESSAGE) from None
+        raise AutonomousMutationRejected(REJECTED_MESSAGE) from None
 
     now = datetime.now(timezone.utc)
     if verified.expires_at <= now:
-        raise AutonomousMutationRejected(_REJECTED_MESSAGE)
+        raise AutonomousMutationRejected(REJECTED_MESSAGE)
 
     # HMAC verification — recompute the canonical payload and compare
     # via ``hmac.compare_digest`` (constant-time). Lazy fail-closed if
@@ -254,7 +254,7 @@ def verify_approval_token(
     )
     expected_signature = hmac.new(key_bytes, payload, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected_signature, verified.signature):
-        raise AutonomousMutationRejected(_REJECTED_MESSAGE)
+        raise AutonomousMutationRejected(REJECTED_MESSAGE)
 
     with _spent_lock:
         if verified.signature in _spent_tokens:
@@ -282,7 +282,7 @@ def consume_approval_token(verified: HitlApprovalToken) -> None:
         # Expired entries are dropped below, so an expired token must never
         # be accepted here, even if it was still valid when verified.
         if verified.expires_at <= now:
-            raise AutonomousMutationRejected(_REJECTED_MESSAGE)
+            raise AutonomousMutationRejected(REJECTED_MESSAGE)
         for signature in [s for s, expiry in _spent_tokens.items() if expiry <= now]:
             del _spent_tokens[signature]
         _spent_tokens[verified.signature] = verified.expires_at

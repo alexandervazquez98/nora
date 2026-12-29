@@ -27,9 +27,9 @@ PRIVATE_IPV4 = re.compile(
 
 
 def test_settings_has_eight_user_fields() -> None:
-    """After the thin split, `Settings.model_fields` has exactly 32 entries.
+    """After the thin split, `Settings.model_fields` has exactly 33 entries.
 
-    Thirty-one user-settable fields plus the computed `loaded_from` = 32 total.
+    Thirty-two user-settable fields plus the computed `loaded_from` = 33 total.
     (Reconcile of main @ 4c6399a + ICMP PR1 @ 8b4dd3d + ICMP PR2 @ 57764f1:
     23 from main + 6 from PR1 + 1 from PR2 = 30 user + loaded_from.)
     The nine former LLM/journal fields MUST be gone.
@@ -72,14 +72,16 @@ def test_settings_has_eight_user_fields() -> None:
     ``nora_probe_results_dir`` (atomic JSON snapshots of completed
     probe runs; mirrors ``nora_interventions_dir``).
 
+    ``nora_chat_identity_jwt_secret`` (issue #135) verifies who answers
+    an approval dialog.
     ``nora_allow_default_communities`` (default False) lets
     `register_device` accept vendor-default communities.
     """
     from nora.config import Settings
 
     fields = Settings.model_fields
-    assert len(fields) == 32, (
-        f"Expected 32 model fields (31 user + loaded_from); got {len(fields)}: {sorted(fields)}"
+    assert len(fields) == 33, (
+        f"Expected 33 model fields (32 user + loaded_from); got {len(fields)}: {sorted(fields)}"
     )
 
     forbidden = {

@@ -67,7 +67,8 @@ from nora.drivers.snmp_pmp450i.band_plan import (
 from nora.drivers.snmp_pmp450i.subscribers import (
     fetch_sm_table,
 )
-from nora.hitl.tokens import consume_approval_token, verify_approval_token
+from nora.hitl.chat_approval import ApprovalRequest, ChatApproval, approval_note
+from nora.hitl.tokens import HitlApprovalToken, consume_approval_token, verify_approval_token
 from nora.intervention_writer.writer import save_intervention_record
 
 if TYPE_CHECKING:
@@ -930,6 +931,7 @@ def fetch_migrate(
     target_frequency_mhz: float,
     settings: "Settings | None" = None,
     sm_communities: "dict[str, str] | None" = None,
+    request_approval: "Callable[[ApprovalRequest], ChatApproval] | None" = None,
 ) -> dict[str, Any]:
     """Run the HITL-gated RF migration for ``device_id``.
 
@@ -956,6 +958,8 @@ def fetch_migrate(
             trail sees how many SMs migrated with non-inventory
             credentials. The community string itself NEVER travels
             into the audit trail — only the source label.
+        request_approval: Asks a person to approve. Used only when
+            ``approval_token`` is empty.
 
     Returns:
         A dict matching the :class:`MigrationResult` schema. On
@@ -1054,7 +1058,20 @@ def fetch_migrate(
     # sourced from `Settings.nora_hitl_signing_key`; lazy fail-closed
     # if empty.
     signing_key = getattr(settings, "nora_hitl_signing_key", None) if settings is not None else None
-    approval = verify_approval_token(approval_token, signing_key=signing_key)
+    approval: HitlApprovalToken | ChatApproval
+    if approval_token or request_approval is None:
+        approval = verify_approval_token(approval_token, signing_key=signing_key)
+    else:
+        approval = request_approval(
+            ApprovalRequest(
+                action="Migrate radio frequency",
+                details=(
+                    ("Radio", f"{device_id} ({device.host})"),
+                    ("New frequency", f"{target_frequency_mhz} MHz"),
+                    ("SNMP community overrides", str(len(sm_communities or {}))),
+                ),
+            )
+        )
 
     # Migration OID names must be in the catalog.
     migration_oids: dict[str, str] = {}
@@ -1097,7 +1114,7 @@ def fetch_migrate(
 
         # Nothing has changed yet: earlier failures keep the approval.
         # A dry run changes nothing, so it does not spend it either.
-        if hasattr(client, "set"):
+        if hasattr(client, "set") and isinstance(approval, HitlApprovalToken):
             consume_approval_token(approval)
 
         # 7. Migrate ONLINE_ACTIVE subscribers FIRST.
@@ -1265,7 +1282,7 @@ def fetch_migrate(
                 f"rolled_back={rolled_back}; reason={reason or 'n/a'}; "
                 f"reboot_required={reboot_required}"
             )
-        )
+        ) + approval_note(approval)
         save_status: dict[str, Any] = {}
         try:
             if settings is None:
