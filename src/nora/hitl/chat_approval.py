@@ -34,6 +34,8 @@ _IDENTITY_HEADER: Final[str] = "x-openwebui-user-jwt"
 _IDENTITY_ISSUER: Final[str] = "open-webui"
 # RFC 7518 section 3.2: an HS256 key needs at least 256 bits.
 _MIN_SECRET_BYTES: Final[int] = 32
+# Tolerated clock difference between Open WebUI and NORA.
+_CLOCK_LEEWAY_SECONDS: Final[int] = 30
 # Open WebUI closes the dialog after 120 s; this only bounds other clients.
 _DIALOG_TIMEOUT_SECONDS: float = 180
 
@@ -132,6 +134,7 @@ def _signed_in_operator(settings: Settings) -> str:
             key,
             algorithms=["HS256"],
             issuer=_IDENTITY_ISSUER,
+            leeway=_CLOCK_LEEWAY_SECONDS,
             options={"require": ["exp", "iat", "iss", "sub"]},
         )
     except jwt.ExpiredSignatureError:

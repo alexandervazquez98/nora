@@ -1316,7 +1316,7 @@ requires-dist = [
     { name = "puresnmp", specifier = "==2.0.1" },
     { name = "puresnmp-crypto", specifier = ">=1.0" },
     { name = "pydantic-settings", specifier = ">=2" },
-    { name = "pyjwt", specifier = ">=2.10" },
+    { name = "pyjwt", specifier = ">=2.10.1" },
     { name = "reportlab", specifier = ">=4.0" },
 ]
 

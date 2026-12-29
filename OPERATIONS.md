@@ -493,6 +493,11 @@ Good to know:
 - The signed identity lasts 5 minutes from the start of the reply. If a
   slow model needs longer, raise
   `FORWARD_USER_INFO_HEADER_JWT_EXPIRES_SECONDS` in Open WebUI.
+- Whoever receives the signed identity can act as that user until it
+  expires. Open WebUI sends it to every tool server and model connection
+  it calls, so connect only servers you trust, and let only Open WebUI
+  reach NORA's HTTP port.
+- Keep both server clocks in sync; NORA tolerates 30 seconds.
 - Any signed-in user who can use the NORA tools can approve. Limit who
   that is in Open WebUI.
 - `NORA_HITL_TOKEN_TTL_SECONDS=0` also turns the dialogs off.

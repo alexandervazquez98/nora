@@ -25,7 +25,7 @@ The tool emits exactly one `POST_INTERVENTION` intervention record per completio
 
 ## Approval dialog
 
-Call the tool without `approval_token`. NORA asks the signed-in person in a dialog that shows the radio and the effect of the reboot. No dialog appears when the firmware says no reboot is needed.
+Call the tool without `approval_token`. NORA asks the signed-in person in a dialog that shows the radio and the effect of the reboot. No dialog appears when the firmware says no reboot is needed. NORA checks again after the approval, and skips the reboot if the radio no longer needs it.
 
 - The answer goes straight to NORA. Never answer for the person or claim they approved.
 - The approval covers this call only. Another call asks again.

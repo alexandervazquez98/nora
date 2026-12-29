@@ -29,3 +29,4 @@ Delivery: `ask-on-risk`, one PR per task. Tests: `.venv/bin/python -m pytest -q 
 - **T1 checks (2026-12-29):** RED (missing module), then 26 tests green, including one over real HTTP. Full suite: only `test_env_example_lists_every_read_variable` fails, because `.env.example` needs `NORA_CHAT_IDENTITY_JWT_SECRET=` and a deny rule keeps the agent from editing that file.
 - **T1 risk:** item 2 (who can authorize radio changes) and item 3 (`approval_token` becomes optional). Native review due before the PR.
 - **2026-12-29:** the user added the `.env.example` line; the full suite passes.
+- **T1 native review (2026-12-29):** approved and acknowledged at `01c6581` with 5 non-blocking findings. All addressed in the next commit: the firmware vote is read again after the approval, 30 s of clock leeway, `pyjwt>=2.10.1`, one asserted reason per identity failure, and the exposure of the signed identity documented.

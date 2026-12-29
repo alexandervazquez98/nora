@@ -273,28 +273,55 @@ def test_no_dialog_when_the_firmware_needs_no_reboot(env: SimpleNamespace) -> No
 
 
 @pytest.mark.parametrize(
-    "break_identity",
+    ("break_identity", "reason"),
     [
-        lambda env: env.headers.clear(),
-        lambda env: env.sign(secret="another-secret-0123456789abcdefghijk"),
-        lambda env: env.sign(iss="someone-else"),
-        lambda env: env.sign(iat=1, exp=2),
-        lambda env: env.sign(email="", sub=""),
-        lambda env: setattr(env.settings, "nora_chat_identity_jwt_secret", None),
-        lambda env: setattr(env.settings, "nora_chat_identity_jwt_secret", SecretStr("short")),
+        (lambda env: env.headers.clear(), "did not send"),
+        (lambda env: env.sign(secret="another-secret-0123456789abcdefghijk"), "is not valid"),
+        (lambda env: env.sign(iss="someone-else"), "is not valid"),
+        (lambda env: env.sign(iat=1, exp=2), "expired"),
+        (lambda env: env.sign(email="", sub=""), "names nobody"),
+        (
+            lambda env: setattr(env.settings, "nora_chat_identity_jwt_secret", None),
+            "not configured",
+        ),
+        (
+            lambda env: setattr(env.settings, "nora_chat_identity_jwt_secret", SecretStr("short")),
+            "not configured",
+        ),
     ],
     ids=["missing", "forged", "issuer", "expired", "anonymous", "unset", "weak-secret"],
 )
 def test_without_a_verified_identity_nobody_is_asked(
-    env: SimpleNamespace, break_identity: Any
+    env: SimpleNamespace, break_identity: Any, reason: str
 ) -> None:
     break_identity(env)
     person = _Person("Approve")
 
-    with pytest.raises(ToolError, match=REJECTED):
+    with pytest.raises(ToolError, match=f"{REJECTED}.*{reason}"):
         _call("snmp_reboot_radio", person)
 
     assert person.messages == [] and env.radio.sets == []
+
+
+def test_a_small_clock_difference_is_accepted(env: SimpleNamespace) -> None:
+    now = int(time.time())
+    env.sign(iat=now + 10, exp=now + 310)
+
+    assert _call("snmp_reboot_radio", _Person("Approve"))["rebooted"] is True
+
+
+def test_reboot_is_skipped_if_no_longer_needed_after_approval(env: SimpleNamespace) -> None:
+    """Someone else may reboot the radio while the dialog is open."""
+
+    class SlowPerson(_Person):
+        async def __call__(self, *args: Any) -> Any:
+            env.radio.vote = 0
+            return await super().__call__(*args)
+
+    result = _call("snmp_reboot_radio", SlowPerson("Approve"))
+
+    assert result["reason"] == "not_required_by_firmware"
+    assert env.radio.sets == []
 
 
 def test_unsigned_identity_is_rejected(env: SimpleNamespace) -> None:

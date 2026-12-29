@@ -177,6 +177,22 @@ def _utc_now_iso() -> str:
 # ---------------------------------------------------------------------------
 
 
+def _read_reboot_vote(client: Any, oid: str) -> tuple[int | None, bool]:
+    """Read the firmware's vote, then close ``client``.
+
+    Returns ``(vote, unreadable)``; any wire failure counts as unreadable.
+    """
+    try:
+        return _coerce_int(client.get_oid(oid)), False
+    except Exception:  # noqa: BLE001 - all wire failures fail-closed
+        return None, True
+    finally:
+        try:
+            client.close()
+        except Exception:  # pragma: no cover - close is best-effort
+            pass
+
+
 def fetch_reboot(
     *,
     driver: Any,
@@ -260,24 +276,29 @@ def fetch_reboot(
     # implement ``WritableSnmpClient``. The
     # ``rebootIfRequired`` GET is read-only and works on any client.
     client = driver._writable_client_factory(device)  # noqa: SLF001 — internal API
-    firmware_vote: int | None = None
-    vote_unreadable = False
-    try:
-        try:
-            raw_vote = client.get_oid(reboot_if_required_dotted)
-            firmware_vote = _coerce_int(raw_vote)
-        except Exception:  # noqa: BLE001 - all wire failures fail-closed
-            vote_unreadable = True
-            firmware_vote = None
-    finally:
-        try:
-            client.close()
-        except Exception:  # pragma: no cover - close is best-effort
-            pass
+    firmware_vote, vote_unreadable = _read_reboot_vote(client, reboot_if_required_dotted)
 
     # 4. Decide whether to emit the SET.
     should_reboot = bool(force) or vote_unreadable or firmware_vote == _REBOOT_REQUIRED
-    if not should_reboot and firmware_vote == _REBOOT_NOT_REQUIRED:
+    needs_no_reboot = not should_reboot and firmware_vote == _REBOOT_NOT_REQUIRED
+    if approval is None and not needs_no_reboot:
+        assert request_approval is not None  # no token: checked in step 1
+        approval = request_approval(
+            ApprovalRequest(
+                action="Reboot radio",
+                details=(
+                    ("Radio", f"{device_id} ({device.host})"),
+                    ("Effect", "drops every subscriber on the sector for about 2 minutes"),
+                ),
+            )
+        )
+        # The dialog can stay open for minutes: someone else may have
+        # rebooted the radio meanwhile, so ask the firmware again.
+        client = driver._writable_client_factory(device)  # noqa: SLF001 — internal API
+        firmware_vote, vote_unreadable = _read_reboot_vote(client, reboot_if_required_dotted)
+        should_reboot = bool(force) or vote_unreadable or firmware_vote == _REBOOT_REQUIRED
+        needs_no_reboot = not should_reboot and firmware_vote == _REBOOT_NOT_REQUIRED
+    if needs_no_reboot:
         # Firmware says no — return without emitting any SET frame.
         result = RebootResult(
             device_id=str(getattr(device, "host", device_id)),
@@ -289,17 +310,6 @@ def fetch_reboot(
             set_calls=[],
         )
     else:
-        if approval is None:
-            assert request_approval is not None  # no token: checked in step 1
-            approval = request_approval(
-                ApprovalRequest(
-                    action="Reboot radio",
-                    details=(
-                        ("Radio", f"{device_id} ({device.host})"),
-                        ("Effect", "drops every subscriber on the sector for about 2 minutes"),
-                    ),
-                )
-            )
         # 5. Decide between real-SET and dry-run based on the
         # client's capabilities. Issue #80: the gate now checks
         # for the ``set`` verb (the ``WritableSnmpClient`` Protocol
