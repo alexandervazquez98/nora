@@ -203,6 +203,58 @@ def test_an_edited_file_does_not_approve(store: ProposalStore, tmp_path: Path) -
         store.check(reference, REQUEST)
 
 
+@pytest.mark.parametrize("column", ["message", "fingerprint"])
+def test_an_edited_proposal_cannot_be_approved(
+    store: ProposalStore, tmp_path: Path, column: str
+) -> None:
+    """The person must approve the change they are shown."""
+    reference = store.create(REQUEST)
+    with sqlite3.connect(tmp_path / "approvals.db") as db:
+        db.execute(f"UPDATE proposals SET {column} = 'something harmless'")
+
+    with pytest.raises(AutonomousMutationRejected, match="was altered"):
+        store.pending(reference)
+    with pytest.raises(AutonomousMutationRejected, match="was altered"):
+        store.approve(reference, "alice")
+
+
+def test_an_existing_file_is_opened_only_by_sqlite(
+    store: ProposalStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Closing another descriptor of the file would drop SQLite's locks."""
+    store.create(REQUEST)
+    path = str(tmp_path / "approvals.db")
+    opened: list[int] = []
+    real_open = proposals.os.open
+
+    def spy(target: Any, *args: Any, **kwargs: Any) -> int:
+        descriptor = real_open(target, *args, **kwargs)
+        if str(target) == path:
+            opened.append(descriptor)
+        return descriptor
+
+    monkeypatch.setattr(proposals.os, "open", spy)
+    store.create(REQUEST)
+
+    assert opened == []
+
+
+def test_a_storage_failure_says_why(env: SimpleNamespace) -> None:
+    env.settings.nora_approvals_path.mkdir()
+
+    with pytest.raises(ToolError, match="cannot show approval dialogs.*NORA_APPROVALS_PATH"):
+        _call("snmp_reboot_radio", None)
+
+    assert env.radio.sets == []
+
+
+def test_a_damaged_file_says_why(store: ProposalStore, tmp_path: Path) -> None:
+    (tmp_path / "approvals.db").write_text("not a database, just some text " * 40)
+
+    with pytest.raises(AutonomousMutationRejected, match="NORA_APPROVALS_PATH"):
+        store.check("AAAA-AAAA", REQUEST)
+
+
 def test_guessing_references_is_limited(store: ProposalStore) -> None:
     reference = store.create(REQUEST)
     store.approve(reference, "alice")
@@ -262,6 +314,15 @@ def test_cli_shows_the_change_and_asks(
     else:
         with pytest.raises(AutonomousMutationRejected, match="not approved yet"):
             cli.check(reference, REQUEST)
+
+
+def test_cli_reports_a_storage_failure(
+    cli: ProposalStore, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "approvals.db").mkdir()
+
+    assert main(["hitl", "approve", "AAAA-AAAA", "--operator-id", "alice"]) == 2
+    assert "NORA_APPROVALS_PATH" in capsys.readouterr().err
 
 
 def test_cli_reports_an_unknown_reference(

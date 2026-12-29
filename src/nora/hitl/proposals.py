@@ -16,13 +16,15 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 import sqlite3
 import threading
 import time
 from collections import deque
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -32,6 +34,8 @@ from pydantic import SecretStr
 from nora.config import Settings, hitl_kill_switch_active
 from nora.drivers.exceptions import AutonomousMutationRejected
 from nora.hitl.chat_approval import ApprovalRequest
+
+logger = logging.getLogger(__name__)
 
 # No 0/O or 1/I: a person may type the reference.
 _ALPHABET: Final[str] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -90,20 +94,20 @@ class ProposalStore:
         now = time.time()
         raw = "".join(secrets.choice(_ALPHABET) for _ in range(8))
         reference = f"{raw[:4]}-{raw[4:]}"
-        with closing(self._connect()) as db, db:
+        message, fingerprint = request.message(), self._fingerprint(request)
+        seal = self._mac("proposal", reference, message, fingerprint)
+        with self._db() as db:
             db.execute("DELETE FROM proposals WHERE expires_at < ?", (now - _KEEP_SECONDS,))
             db.execute(
-                "INSERT INTO proposals (reference, message, fingerprint, expires_at)"
-                " VALUES (?, ?, ?, ?)",
-                (reference, request.message(), self._fingerprint(request), now + self._ttl),
+                "INSERT INTO proposals (reference, message, fingerprint, seal, expires_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (reference, message, fingerprint, seal, now + self._ttl),
             )
         return reference
 
     def pending(self, reference: str) -> Proposal:
         """Return a proposal that can still be approved."""
-        reference, row = self._find(reference)
-        if row["operator_id"] is not None:
-            raise _rejected("The approval reference was already approved.")
+        reference, row = self._waiting(reference)
         return Proposal(reference, row["message"])
 
     def approve(self, reference: str, operator_id: str) -> None:
@@ -111,24 +115,17 @@ class ProposalStore:
         operator_id = operator_id.strip()
         if not operator_id:
             raise _rejected("The operator id is empty.")
-        proposal = self.pending(reference)
-        with closing(self._connect()) as db, db:
-            row = db.execute(
-                "SELECT * FROM proposals WHERE reference = ?", (proposal.reference,)
-            ).fetchone()
-            expires_at = time.time() + self._ttl
+        reference, row = self._waiting(reference)
+        expires_at = time.time() + self._ttl
+        signature = self._sign(reference, row["fingerprint"], operator_id, expires_at)
+        with self._db() as db:
             done = db.execute(
                 "UPDATE proposals SET operator_id = ?, expires_at = ?, signature = ?"
                 " WHERE reference = ? AND operator_id IS NULL",
-                (
-                    operator_id,
-                    expires_at,
-                    self._sign(proposal.reference, row["fingerprint"], operator_id, expires_at),
-                    proposal.reference,
-                ),
+                (operator_id, expires_at, signature, reference),
             )
-            if done.rowcount != 1:
-                raise _rejected("The approval reference was already approved.")
+        if done.rowcount != 1:
+            raise _rejected("The approval reference was already approved.")
 
     def check(self, reference: str, request: ApprovalRequest) -> TerminalApproval:
         """Return the approval of exactly ``request``, without spending it."""
@@ -153,7 +150,7 @@ class ProposalStore:
 
     def spend(self, reference: str) -> None:
         """Use an approval once, even with simultaneous calls."""
-        with closing(self._connect()) as db, db:
+        with self._db() as db:
             done = db.execute(
                 "UPDATE proposals SET used_at = ?"
                 " WHERE reference = ? AND used_at IS NULL AND expires_at > ?",
@@ -163,9 +160,19 @@ class ProposalStore:
             self._find(reference)  # says whether it expired or was used
             raise _rejected("The approval could not be used.")
 
+    def _waiting(self, reference: str) -> tuple[str, sqlite3.Row]:
+        """Find a proposal nobody approved yet, exactly as NORA stored it."""
+        reference, row = self._find(reference)
+        if row["operator_id"] is not None:
+            raise _rejected("The approval reference was already approved.")
+        seal = self._mac("proposal", reference, str(row["message"]), str(row["fingerprint"]))
+        if not hmac.compare_digest(seal.encode(), str(row["seal"]).encode()):
+            raise _rejected("The stored change was altered. Ask for it again.")
+        return reference, row
+
     def _find(self, reference: str, *, count_unknown: bool = False) -> tuple[str, sqlite3.Row]:
         reference = reference.strip().upper()
-        with closing(self._connect()) as db:
+        with self._db() as db:
             row: sqlite3.Row | None = db.execute(
                 "SELECT * FROM proposals WHERE reference = ?", (reference,)
             ).fetchone()
@@ -183,18 +190,31 @@ class ProposalStore:
             raise _rejected("The approval reference expired.")
         return reference, row
 
-    def _connect(self) -> sqlite3.Connection:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        # SQLite would create the file with the default permissions.
-        os.close(os.open(self._path, os.O_CREAT | os.O_RDWR, 0o600))
-        db = sqlite3.connect(self._path, timeout=5)
-        db.row_factory = sqlite3.Row
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS proposals ("
-            "reference TEXT PRIMARY KEY, message TEXT NOT NULL, fingerprint TEXT NOT NULL,"
-            "expires_at REAL NOT NULL, operator_id TEXT, signature TEXT, used_at REAL)"
-        )
-        return db
+    @contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        """Open the file for one transaction."""
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            # SQLite would create the file with the default permissions. Never
+            # open an existing one here: closing it would drop the locks that
+            # SQLite holds for other threads.
+            with suppress(FileExistsError):
+                os.close(os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+            with closing(sqlite3.connect(self._path, timeout=5)) as db, db:
+                db.row_factory = sqlite3.Row
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS proposals ("
+                    "reference TEXT PRIMARY KEY, message TEXT NOT NULL,"
+                    "fingerprint TEXT NOT NULL, seal TEXT NOT NULL, expires_at REAL NOT NULL,"
+                    "operator_id TEXT, signature TEXT, used_at REAL)"
+                )
+                yield db
+        except (OSError, sqlite3.Error) as exc:
+            logger.error("approvals: cannot use %s. error=%r", self._path, exc)
+            raise _rejected(
+                "NORA cannot use its approvals file. Check NORA_APPROVALS_PATH, "
+                "its permissions and the server log."
+            ) from None
 
     def _fingerprint(self, request: ApprovalRequest) -> str:
         return self._mac("request", request.message(), request.parameters)
