@@ -23,7 +23,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from functools import lru_cache
-from typing import Any, Callable, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Protocol
 
 from packaging.version import InvalidVersion, Version
 
@@ -36,6 +36,10 @@ from nora.drivers.mutable_inventory import _InventoryLike
 from nora.drivers.oid_catalog import REQUIRED_OIDS, OidCatalog, OidCatalogRegistry
 from nora.drivers.snmp_pmp450i.client import SnmpClient, WritableSnmpClient
 from nora.drivers.snmp_pmp450i.report import RadioMetricsReport
+
+if TYPE_CHECKING:
+    from nora.hitl.chat_approval import ApprovalRequest
+    from nora.hitl.gate import Approval
 
 logger = logging.getLogger("nora.drivers.snmp_pmp450i")
 
@@ -437,15 +441,14 @@ class Pmp450iSnmpDriver(Pmp450iDriver):
         self,
         device_id: str,
         *,
-        approval_token: str | None,
         target_frequency_mhz: float,
+        request_approval: "Callable[[ApprovalRequest], Approval]",
         settings: Any = None,
     ) -> Any:
         """Run the HITL-gated RF migration for ``device_id``.
 
         Slice 4 implementation: delegates to ``migrate.fetch_migrate``
-        which calls :func:`nora.hitl.tokens.verify_approval_token`
-        BEFORE any wire frame, follows the make-before-break order
+        which gets a person's approval BEFORE any SET frame, follows the make-before-break order
         (ONLINE_ACTIVE → ACTIVE_DEGRADED → AP carrier), and arms a
         ``threading.Timer`` watchdog that reverts the SET frame on
         loss-of-management.
@@ -460,7 +463,7 @@ class Pmp450iSnmpDriver(Pmp450iDriver):
         return fetch_migrate(
             driver=self,
             device_id=device_id,
-            approval_token=approval_token,
             target_frequency_mhz=target_frequency_mhz,
+            request_approval=request_approval,
             settings=settings,
         )

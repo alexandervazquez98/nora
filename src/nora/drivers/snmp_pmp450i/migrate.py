@@ -5,11 +5,9 @@ delegates the wire path through :func:`fetch_migrate`. The helper
 implements the slice-4 contract per `pmp450i-radio-tools/spec.md`
 sub-cluster 3:
 
-1. :func:`nora.hitl.tokens.verify_approval_token` runs FIRST. Any
-   missing or invalid token raises
-   :class:`AutonomousMutationRejected` with the **literal** message
-   ``"autonomous device mutation rejected: HITL approval token
-   required"`` BEFORE any SNMP SET frame is emitted.
+1. A person must approve the change (:mod:`nora.hitl.gate`), or
+   :class:`AutonomousMutationRejected` is raised BEFORE any SNMP SET
+   frame is emitted. The band check and the pre-flight run earlier.
 2. The migration order is make-before-break: ONLINE_ACTIVE
    subscribers migrate first, ACTIVE_DEGRADED subscribers migrate
    second, and the AP carrier change runs LAST.
@@ -70,7 +68,6 @@ from nora.drivers.snmp_pmp450i.subscribers import (
 )
 from nora.hitl.chat_approval import ApprovalRequest
 from nora.hitl.gate import Approval, approval_note, spend_approval
-from nora.hitl.tokens import verify_approval_token
 from nora.intervention_writer.writer import save_intervention_record
 
 if TYPE_CHECKING:
@@ -168,8 +165,8 @@ class MigrationResult(BaseModel):
     would_set: list[tuple[str, str | int | float]] = []
     # WU-C (feat/multi-community-band-reboot) — band-crossing flag.
     # ``True`` when the migration crosses regulatory bands
-    # (5.x ↔ 4.9 GHz); the orchestrator MUST mint a second HITL
-    # token and invoke ``snmp_reboot_radio`` after a successful
+    # (5.x ↔ 4.9 GHz); the orchestrator MUST invoke
+    # ``snmp_reboot_radio``, with its own approval, after a successful
     # migration. ``False`` for same-band sub-channel changes
     # (5.7 → 5.8 GHz) where the 25.x MIB DESCRIPTION confirms no
     # reboot is required (per ``radioFreqCarrier``: "As of release
@@ -192,14 +189,14 @@ class MigrationResult(BaseModel):
 # ---------------------------------------------------------------------------
 # Pre-flight community validation — WU-A (feat/multi-community-band-reboot).
 #
-# The pre-flight runs BEFORE the HITL token gate. It walks the SM-table
+# The pre-flight runs BEFORE the HITL gate. It walks the SM-table
 # subtree on the AP (so we know which LUIDs are registered with this
 # AP) and then issues one cheap ``sysDescr`` GET against every
 # candidate SM, using that SM's own credentials from the inventory.
 # Any failure (SM unreachable, community rejected, SM not in inventory)
 # is folded into a typed ``PreFlightReport`` so the orchestrator can
 # prompt the operator to confirm or supply a different community
-# before the HITL token is minted. Zero SET frames are emitted at
+# before anyone is asked to approve. Zero SET frames are emitted at
 # pre-flight time — the gate is read-only by design.
 # ---------------------------------------------------------------------------
 
@@ -765,8 +762,8 @@ def _band_crossing_from_prior(
     firmware / fake client / mid-reboot) we conservatively return
     False — the runtime layer would consult ``radioFrequencyBand``
     for the authoritative vote in production. This is a fail-safe
-    choice: a False negative means we do NOT mint a second HITL
-    token for the reboot, which is the cheaper mistake.
+    choice: a False negative means we do NOT ask for a second
+    approval for the reboot, which is the cheaper mistake.
     """
     try:
         prior_mhz = float(prior_carrier) / 1000.0
@@ -929,11 +926,10 @@ def fetch_migrate(
     *,
     driver: Any,
     device_id: str,
-    approval_token: str | None,
     target_frequency_mhz: float,
     settings: "Settings | None" = None,
     sm_communities: "dict[str, str] | None" = None,
-    request_approval: "Callable[[ApprovalRequest], Approval] | None" = None,
+    request_approval: "Callable[[ApprovalRequest], Approval]",
 ) -> dict[str, Any]:
     """Run the HITL-gated RF migration for ``device_id``.
 
@@ -941,13 +937,9 @@ def fetch_migrate(
         driver: ``Pmp450iSnmpDriver`` instance (carries inventory +
             catalog + client factory).
         device_id: Inventory device id.
-        approval_token: Operator-issued HITL token. The literal
-            :class:`AutonomousMutationRejected` fires on missing /
-            invalid tokens BEFORE any wire frame.
         target_frequency_mhz: Requested carrier frequency in MHz.
         settings: Optional :class:`Settings` instance (carries
-            ``nora_hitl_rollback_timeout_seconds`` and
-            ``nora_hitl_signing_key``).
+            ``nora_hitl_rollback_timeout_seconds``).
         sm_communities: WU-4 (issue #62) per-SM community overrides.
             Keys may be IPs OR LUIDs; the resolver tries IP first,
             then LUID, then falls back to the inventory community
@@ -960,8 +952,8 @@ def fetch_migrate(
             trail sees how many SMs migrated with non-inventory
             credentials. The community string itself NEVER travels
             into the audit trail — only the source label.
-        request_approval: Asks a person to approve. Used only when
-            ``approval_token`` is empty.
+        request_approval: Gets a person's approval, or raises
+            :class:`AutonomousMutationRejected`. Called BEFORE any SET.
 
     Returns:
         A dict matching the :class:`MigrationResult` schema. On
@@ -969,14 +961,13 @@ def fetch_migrate(
         it is ``True`` and ``reason`` is ``"loss_of_management"``.
 
     Raises:
-        AutonomousMutationRejected: missing or invalid approval
-            token. The literal message is the contract seam.
+        AutonomousMutationRejected: nobody approved the migration.
         CommunityValidationFailed: WU-A pre-flight discovered at
             least one SM that is unreachable, auth-rejected, or
             missing from the inventory. The full ``PreFlightReport``
             rides on the ``.report`` attribute so the orchestrator
             can ask the operator to confirm / supply a different
-            community BEFORE the HITL token is spent.
+            community BEFORE anyone is asked to approve.
         TargetFrequencyOutOfBand: the radio's hardware cannot use the
             target. Raised before the pre-flight and the HITL gate.
         DeviceNotFoundError: unknown ``device_id``.
@@ -984,9 +975,8 @@ def fetch_migrate(
             ``(vendor, model, firmware)`` triple.
     """
     # 1. Resolve device + catalog. WU-A pre-flight runs BEFORE the
-    # HITL gate so the operator is never asked to mint an approval
-    # token for a migration we already know will fail at the
-    # community-string level.
+    # HITL gate so the operator is never asked to approve a migration
+    # we already know will fail at the community-string level.
     device = driver._inventory.get(device_id)  # noqa: SLF001 — internal API
     device_id = device.device_id  # the caller may have passed the host
     catalog = driver._catalog_registry.resolve(  # noqa: SLF001 — internal API
@@ -1009,8 +999,8 @@ def fetch_migrate(
     # from the inventory. On any per-SM failure (unreachable,
     # community rejected, missing inventory entry) we raise
     # ``CommunityValidationFailed`` carrying the typed report so
-    # the orchestrator can prompt the operator before any HITL
-    # token is spent. The pre-flight is opt-out via
+    # the orchestrator can prompt the operator before anyone is
+    # asked to approve. The pre-flight is opt-out via
     # ``Settings.nora_preflight_community_validation`` (default
     # True) so legacy test fixtures can disable it.
     preflight_enabled = bool(
@@ -1056,25 +1046,18 @@ def fetch_migrate(
             if r.community_source in ("OVERRIDE_IP", "OVERRIDE_LUID")
         )
 
-    # 3. HITL gate — fires AFTER the pre-flight. The signing key is
-    # sourced from `Settings.nora_hitl_signing_key`; lazy fail-closed
-    # if empty.
-    signing_key = getattr(settings, "nora_hitl_signing_key", None) if settings is not None else None
-    approval: Approval
-    if approval_token or request_approval is None:
-        approval = verify_approval_token(approval_token, signing_key=signing_key)
-    else:
-        approval = request_approval(
-            ApprovalRequest(
-                action="Migrate radio frequency",
-                details=(
-                    ("Radio", f"{device_id} ({device.host})"),
-                    ("New frequency", f"{target_frequency_mhz} MHz"),
-                    ("SNMP community overrides", str(len(sm_communities or {}))),
-                ),
-                parameters=json.dumps(sm_communities or {}, sort_keys=True),
-            )
+    # 3. HITL gate — fires AFTER the pre-flight.
+    approval = request_approval(
+        ApprovalRequest(
+            action="Migrate radio frequency",
+            details=(
+                ("Radio", f"{device_id} ({device.host})"),
+                ("New frequency", f"{target_frequency_mhz} MHz"),
+                ("SNMP community overrides", str(len(sm_communities or {}))),
+            ),
+            parameters=json.dumps(sm_communities or {}, sort_keys=True),
         )
+    )
 
     # Migration OID names must be in the catalog.
     migration_oids: dict[str, str] = {}
@@ -1377,7 +1360,7 @@ __all__ = [
     "_wait_for_management_reachability",
     # WU-A (feat/multi-community-band-reboot) — pre-flight community
     # validation. Runs BEFORE the HITL gate so the operator is never
-    # asked to mint an approval token for a migration we already know
+    # asked to approve a migration we already know
     # will fail at the community-string level.
     "PreFlightReport",
     "SmPreFlightResult",

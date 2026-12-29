@@ -34,6 +34,7 @@ from pydantic import SecretStr
 from nora.config import Settings
 from nora.drivers.inventory import Device, Inventory
 from nora.drivers.oid_catalog import OidCatalog, OidCatalogRegistry
+from tests.approvals import approve
 
 # ---------------------------------------------------------------------------
 # Helpers — inventory + catalog + fake client.
@@ -258,21 +259,10 @@ def test_fetch_reboot_emits_set_on_reboot_oid(
 
     monkeypatch.setattr(reboot_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    import json
-
-    from nora.hitl.tokens import mint_token
-
-    token_obj = mint_token(
-        "tester",
-        ttl_seconds=900,
-        signing_key=SecretStr("test-snmp-reboot-issue80-hmac-key"),
-    )
-    valid_token = json.dumps(token_obj.model_dump(mode="json"))
-
     result = reboot_mod.fetch_reboot(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         settings=settings,
     )
 
@@ -360,21 +350,10 @@ def test_fetch_reboot_dry_run_falls_back_when_client_lacks_set(
 
     monkeypatch.setattr(reboot_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    import json
-
-    from nora.hitl.tokens import mint_token
-
-    token_obj = mint_token(
-        "tester",
-        ttl_seconds=900,
-        signing_key=SecretStr("test-snmp-reboot-issue80-hmac-key"),
-    )
-    valid_token = json.dumps(token_obj.model_dump(mode="json"))
-
     result = reboot_mod.fetch_reboot(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         settings=settings,
     )
 

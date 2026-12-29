@@ -94,13 +94,12 @@ Both tools SHALL return typed models (`ApSummary`, `FrameUtilization`) and MUST 
 
 ### Requirement: Approval Token Contract
 
-`snmp_migrate_radio_frequency` SHALL accept `approval_token: str` as the first argument. The stub verifier at `nora.hitl.tokens.verify_approval_token` MUST raise `AutonomousMutationRejected("autonomous device mutation rejected: HITL approval token required")` on missing OR invalid tokens.
+`snmp_migrate_radio_frequency` SHALL change the radio only after a person approves it, as `hitl-approval-tokens` specifies.
 
-#### Scenario: missing or invalid approval_token raises AutonomousMutationRejected
+#### Scenario: nobody approved
 
-- GIVEN a client invocation WITHOUT `approval_token`, OR with `approval_token="expired-or-bogus"`
-- WHEN the tool body executes
-- THEN `AutonomousMutationRejected("autonomous device mutation rejected: HITL approval token required")` is raised AND no SNMP SET frame is sent
+- WHEN the tool runs without a person's approval
+- THEN `AutonomousMutationRejected` is raised AND no SNMP SET frame is sent
 
 ### Requirement: Rollback Watchdog With Timeout
 
@@ -252,7 +251,7 @@ to receive the typed exception (fail-closed).
   the body inlines an `<!-- operator_confirmed -->` marker or uses a
   runtime name-lookup at `@mcp.prompt` call time.
 - **Q3 (CLI dispatcher pinning):** the `__main__.py` refactor that
-  ships `nora hitl mint` also touches back-compat tests for the
+  ships `nora hitl` also touches back-compat tests for the
   spectrum gate's no-args path. Design owns the exact refactor.
 
 ## Cross-References
@@ -269,4 +268,4 @@ to receive the typed exception (fail-closed).
 
 ## Covered Named Tests (Slices 2-4 — 18/26)
 
-S2: `ap_summary_returns_typed_model`, `frame_utilization_returns_typed_model`, `unknown_oid_warn_and_value`, `catalog_minor_mismatch_warning_via_summary_call`. S3: `sm_table_categorizes_online_active`, `sm_table_categorizes_active_degraded_low_cinr`, `sm_table_categorizes_pre_existing_offline`, `sm_table_unbiased_baseline_excludes_pre_existing`, `sm_detailed_diagnostics_typed_for_luid`, `get_intervention_history_called_before_categorize`. S4: `spectrum_returns_ranked_clean_frequencies`, `spectrum_respects_maintenance_window`, `migrate_requires_hitl_approval_token`, `migrate_make_before_break_migrates_online_active_first`, `migrate_excludes_pre_existing_offline_subscribers`, `migrate_rolls_back_within_timeout_on_loss_of_management`, `migrate_autonomous_call_raises_autonomous_mutation_rejected`, `migrate_emits_intervention_record_on_completion`.
+S2: `ap_summary_returns_typed_model`, `frame_utilization_returns_typed_model`, `unknown_oid_warn_and_value`, `catalog_minor_mismatch_warning_via_summary_call`. S3: `sm_table_categorizes_online_active`, `sm_table_categorizes_active_degraded_low_cinr`, `sm_table_categorizes_pre_existing_offline`, `sm_table_unbiased_baseline_excludes_pre_existing`, `sm_detailed_diagnostics_typed_for_luid`, `get_intervention_history_called_before_categorize`. S4: `spectrum_returns_ranked_clean_frequencies`, `spectrum_respects_maintenance_window`, `migrate_requires_an_approval`, `migrate_make_before_break_migrates_online_active_first`, `migrate_excludes_pre_existing_offline_subscribers`, `migrate_rolls_back_within_timeout_on_loss_of_management`, `migrate_emits_intervention_record_on_completion`.

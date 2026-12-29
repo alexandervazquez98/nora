@@ -20,8 +20,7 @@ from nora.drivers.exceptions import AutonomousMutationRejected
 from nora.hitl import proposals
 from nora.hitl.chat_approval import ApprovalRequest
 from nora.hitl.proposals import ProposalStore
-from nora.hitl.tokens import mint_token
-from tests.test_chat_approval import CARRIER_OID, KEY, REBOOT_OID, _call, _Person
+from tests.test_chat_approval import CARRIER_OID, REBOOT_OID, _call, _Person
 from tests.test_chat_approval import env as env  # noqa: PLC0414 — shared fixture
 
 REFERENCE = re.compile(r"\b[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}\b")
@@ -113,29 +112,6 @@ def test_a_reference_covers_only_what_was_approved(
         approval_reference=reference,
     )
     assert env.radio.sets == [(CARRIER_OID, 5_745_000)]
-
-
-@pytest.mark.parametrize(
-    ("tool", "args"),
-    [
-        ("snmp_reboot_radio", {}),
-        ("snmp_migrate_radio_frequency", {"target_frequency_mhz": 5745.0}),
-    ],
-)
-def test_a_token_and_a_reference_together_are_rejected(
-    env: SimpleNamespace, tool: str, args: dict[str, Any]
-) -> None:
-    """Otherwise the token would win and the reference would be ignored."""
-    reference = _propose(tool, **args)
-    _store(env).approve(reference, "alice")
-    token = mint_token("bob", signing_key=KEY).model_dump_json()
-
-    with pytest.raises(ToolError, match="not both"):
-        _call(tool, None, approval_token=token, approval_reference=reference, **args)
-    assert env.radio.sets == []
-
-    _call(tool, None, approval_reference=reference, **args)
-    assert len(env.radio.sets) == 1
 
 
 def test_a_reference_is_never_needed_when_the_dialog_works(env: SimpleNamespace) -> None:
@@ -276,6 +252,22 @@ def test_the_file_is_private_and_keeps_no_communities(env: SimpleNamespace) -> N
     path = env.settings.nora_approvals_path
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert b"synthetic-community" not in path.read_bytes()
+
+
+def test_the_kill_switch_stops_references(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reference = _propose("snmp_reboot_radio")
+    _store(env).approve(reference, "alice")
+    monkeypatch.setenv("NORA_HITL_TOKEN_TTL_SECONDS", "0")
+
+    with pytest.raises(ToolError, match="turned off"):
+        _call("snmp_reboot_radio", None, approval_reference=reference)
+    with pytest.raises(ToolError) as error:
+        _call("snmp_reboot_radio", None)
+
+    assert not REFERENCE.search(str(error.value))
+    assert env.radio.sets == []
 
 
 def test_no_reference_without_a_signing_key(env: SimpleNamespace) -> None:

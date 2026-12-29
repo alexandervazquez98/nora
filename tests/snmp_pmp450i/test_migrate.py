@@ -38,6 +38,7 @@ from pydantic import SecretStr
 from nora.config import Settings
 from nora.drivers.inventory import Device, Inventory
 from nora.drivers.oid_catalog import OidCatalog, OidCatalogRegistry
+from tests.approvals import approve
 
 # ---------------------------------------------------------------------------
 # Helpers — inventory + catalog + fake client.
@@ -1015,23 +1016,13 @@ def test_fetch_migrate_threads_sm_communities_to_migration_result(
 
     monkeypatch.setattr(migrate_mod, "save_intervention_record", fake_save)
 
-    # Mint a valid token so the gate clears (we just want the count).
     import json
-
-    from nora.hitl.tokens import mint_token
-
-    token_obj = mint_token(
-        "tester",
-        ttl_seconds=900,
-        signing_key=SecretStr("test-snmp-migrate-wu4-hmac-key"),
-    )
-    valid_token = json.dumps(token_obj.model_dump(mode="json"))
 
     # Half the SMs overridden by IP; SM 002 falls through to inventory.
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
         sm_communities={"192.0.2.20": "override-A"},  # SM 001 only
@@ -1122,17 +1113,6 @@ def test_fetch_migrate_emits_set_with_khz_unit_on_real_wire(
     monkeypatch.setattr(migrate_mod, "_wait_for_management_reachability", lambda **kw: True)
     monkeypatch.setattr(migrate_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    import json
-
-    from nora.hitl.tokens import mint_token
-
-    token_obj = mint_token(
-        "tester",
-        ttl_seconds=900,
-        signing_key=SecretStr("test-snmp-migrate-wu4-hmac-key"),
-    )
-    valid_token = json.dumps(token_obj.model_dump(mode="json"))
-
     target_mhz = 5800.0
     expected_khz = int(round(target_mhz * 1000))  # 5_800_000
     migrate_oid = "1.3.6.1.4.1.161.19.3.1.10.1.1.1.1"
@@ -1140,7 +1120,7 @@ def test_fetch_migrate_emits_set_with_khz_unit_on_real_wire(
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=target_mhz,
         settings=settings,
     )
@@ -1187,10 +1167,8 @@ def test_fetch_migrate_rollback_watchdog_uses_writable_client_and_set(
     and invoke it manually so the test is deterministic (no real
     timer is armed, no management-reachability race).
     """
-    import json
 
     from nora.drivers.snmp_pmp450i import migrate as migrate_mod
-    from nora.hitl.tokens import mint_token
 
     inv = _build_inventory_with_sms(tmp_path, sm_luids=())
     registry = _build_catalog(firmware="15.2.1")
@@ -1232,20 +1210,13 @@ def test_fetch_migrate_rollback_watchdog_uses_writable_client_and_set(
     monkeypatch.setattr(migrate_mod, "_wait_for_management_reachability", lambda **kw: True)
     monkeypatch.setattr(migrate_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    token_obj = mint_token(
-        "tester",
-        ttl_seconds=900,
-        signing_key=SecretStr("test-snmp-migrate-wu4-hmac-key"),
-    )
-    valid_token = json.dumps(token_obj.model_dump(mode="json"))
-
     prior_khz = 5785000  # starting carrier, in kHz (Cambium MIB unit)
     migrate_oid = "1.3.6.1.4.1.161.19.3.1.10.1.1.1.1"
 
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -1293,10 +1264,8 @@ def test_fetch_migrate_dry_run_falls_back_when_client_lacks_set(
     changes from ``apply_oid`` (a non-existent verb) to ``set``
     (the real WritableSnmpClient verb).
     """
-    import json
 
     from nora.drivers.snmp_pmp450i import migrate as migrate_mod
-    from nora.hitl.tokens import mint_token
 
     class _ReadOnlyFactory:
         """Returns a client that satisfies ``SnmpClient`` (read-only)."""
@@ -1345,13 +1314,6 @@ def test_fetch_migrate_dry_run_falls_back_when_client_lacks_set(
     )
     monkeypatch.setattr(migrate_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    token_obj = mint_token(
-        "tester",
-        ttl_seconds=900,
-        signing_key=SecretStr("test-snmp-migrate-wu4-hmac-key"),
-    )
-    valid_token = json.dumps(token_obj.model_dump(mode="json"))
-
     target_mhz = 5800.0
     # Issue #80: the ``_build_catalog`` helper now mirrors the
     # production catalog, which points ``migrateCarrierFrequency``
@@ -1365,7 +1327,7 @@ def test_fetch_migrate_dry_run_falls_back_when_client_lacks_set(
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=target_mhz,
         settings=settings,
     )
@@ -1383,10 +1345,8 @@ def test_fetch_migrate_reboot_required_when_firmware_votes_1(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Issue #84: MigrationResult carries reboot_required=True when rebootIfRequired is 1."""
-    import json
 
     from nora.drivers.snmp_pmp450i import migrate as migrate_mod
-    from nora.hitl.tokens import mint_token
 
     inv = _build_inventory_with_sms(tmp_path, sm_luids=())
     registry = _build_catalog(firmware="15.2.1")
@@ -1408,17 +1368,10 @@ def test_fetch_migrate_reboot_required_when_firmware_votes_1(
     monkeypatch.setattr(migrate_mod, "_wait_for_management_reachability", lambda **kw: True)
     monkeypatch.setattr(migrate_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    token_obj = mint_token(
-        "tester",
-        ttl_seconds=900,
-        signing_key=SecretStr("test-snmp-migrate-wu4-hmac-key"),
-    )
-    valid_token = json.dumps(token_obj.model_dump(mode="json"))
-
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -1431,10 +1384,8 @@ def test_fetch_migrate_reboot_required_false_when_firmware_votes_0(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Issue #84: MigrationResult carries reboot_required=False when rebootIfRequired is 0."""
-    import json
 
     from nora.drivers.snmp_pmp450i import migrate as migrate_mod
-    from nora.hitl.tokens import mint_token
 
     inv = _build_inventory_with_sms(tmp_path, sm_luids=())
     registry = _build_catalog(firmware="15.2.1")
@@ -1456,17 +1407,10 @@ def test_fetch_migrate_reboot_required_false_when_firmware_votes_0(
     monkeypatch.setattr(migrate_mod, "_wait_for_management_reachability", lambda **kw: True)
     monkeypatch.setattr(migrate_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    token_obj = mint_token(
-        "tester",
-        ttl_seconds=900,
-        signing_key=SecretStr("test-snmp-migrate-wu4-hmac-key"),
-    )
-    valid_token = json.dumps(token_obj.model_dump(mode="json"))
-
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -1528,21 +1472,10 @@ def test_fetch_migrate_intervention_record_payload_validates_against_model(
 
     monkeypatch.setattr(migrate_mod, "save_intervention_record", fake_save)
 
-    import json
-
-    from nora.hitl.tokens import mint_token
-
-    token_obj = mint_token(
-        "tester",
-        ttl_seconds=900,
-        signing_key=SecretStr("test-snmp-migrate-wu4-hmac-key"),
-    )
-    valid_token = json.dumps(token_obj.model_dump(mode="json"))
-
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )

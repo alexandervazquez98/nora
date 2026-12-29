@@ -11,9 +11,8 @@ from nora.hitl.chat_approval import (
     request_chat_approval,
 )
 from nora.hitl.proposals import ProposalStore, TerminalApproval
-from nora.hitl.tokens import HitlApprovalToken, consume_approval_token
 
-Approval = HitlApprovalToken | ChatApproval | TerminalApproval
+Approval = ChatApproval | TerminalApproval
 
 
 def request_approval(
@@ -41,20 +40,9 @@ def request_approval(
         ) from None
 
 
-def reject_two_approvals(token: str | None, reference: str | None) -> None:
-    """Refuse a call with both, instead of silently ignoring one."""
-    if token and reference:
-        raise AutonomousMutationRejected(
-            "autonomous device mutation rejected: send approval_reference or "
-            "approval_token, not both. Nothing was changed."
-        )
-
-
 def spend_approval(approval: Approval) -> None:
     """Use up an approval; call it right before the first SET."""
-    if isinstance(approval, HitlApprovalToken):
-        consume_approval_token(approval)
-    elif isinstance(approval, TerminalApproval):
+    if isinstance(approval, TerminalApproval):
         approval.spend()
     # A dialog approval never leaves the call that asked for it.
 
@@ -63,17 +51,13 @@ def approval_note(approval: Approval | None) -> str:
     """Text for the intervention record: who approved, and how."""
     if approval is None:
         return ""
-    if isinstance(approval, HitlApprovalToken):
-        method = "token"
-    else:
-        method = "terminal" if isinstance(approval, TerminalApproval) else "chat_dialog"
+    method = "terminal" if isinstance(approval, TerminalApproval) else "chat_dialog"
     return f"; approved_by={approval.operator_id!r}; approval_method={method}"
 
 
 __all__ = [
     "Approval",
     "approval_note",
-    "reject_two_approvals",
     "request_approval",
     "spend_approval",
 ]

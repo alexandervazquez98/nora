@@ -64,7 +64,7 @@ _WRITABLE_SEAM_FILES: frozenset[str] = frozenset(
         # ``spectrum.py``: explicit consumption of
         # ``WritableSnmpClient`` via
         # ``driver._writable_client_factory``, gated by the HITL
-        # token gate (``verify_approval_token``) which raises
+        # approval gate (``nora.hitl.gate``) which raises
         # ``AutonomousMutationRejected`` BEFORE any SET frame is
         # emitted. Production refs:
         # - ``migrate.py``: AP carrier-change SET on

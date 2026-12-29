@@ -82,27 +82,22 @@ any wire frame**.
 
 ### Requirement: Tier 2 — Strict HITL Gate
 
-A Tier 2 tool SHALL refuse to mutate state unless the caller supplies
-a valid `HitlApprovalToken` whose HMAC verifies via
-`hmac.compare_digest`. On failure: `AutonomousMutationRejected` with
-the literal message
-`"autonomous device mutation rejected: HITL approval token required"`.
+A Tier 2 tool that changes a radio SHALL refuse to do so unless a person
+approved that exact change, as `hitl-approval-tokens` specifies. On
+failure: `AutonomousMutationRejected` with the reason.
 
-#### Scenario: Tier 2 tool rejects forged token
+#### Scenario: Tier 2 tool refuses without an approval
 
-- GIVEN an MCP client invokes `snmp_migrate_radio_frequency(...)`
-  with a token whose `signature` was computed under a different key
-- WHEN `verify_approval_token` runs
-- THEN `AutonomousMutationRejected` is raised with the literal
-  message AND no SNMP SET frame is sent
+- WHEN `snmp_migrate_radio_frequency(...)` runs and nobody approved it
+- THEN `AutonomousMutationRejected` is raised AND no SNMP SET frame is
+  sent
 
-#### Scenario: Tier 2 tool accepts a legitimate HMAC token
+#### Scenario: Tier 2 tool accepts a person's approval
 
-- GIVEN `nora hitl mint --operator-id alice --ttl-seconds 900` emits
-  a signed token AND the same operator-id is supplied within the TTL
+- GIVEN a person approved the change in a dialog or with
+  `nora hitl approve`
 - WHEN the migration tool runs
-- THEN `verify_approval_token` returns the typed token AND the SNMP
-  SET proceeds
+- THEN the SNMP SET proceeds
 
 ### Requirement: Modular Tool Specs Surface
 

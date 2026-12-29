@@ -26,10 +26,10 @@ from mcp.types import ClientCapabilities, ElicitationCapability
 
 from nora.config import Settings, hitl_kill_switch_active
 from nora.drivers.exceptions import AutonomousMutationRejected
-from nora.hitl.tokens import REJECTED_MESSAGE
 
 logger = logging.getLogger(__name__)
 
+REJECTED_MESSAGE: Final[str] = "autonomous device mutation rejected: operator approval required"
 _IDENTITY_HEADER: Final[str] = "x-openwebui-user-jwt"
 _IDENTITY_ISSUER: Final[str] = "open-webui"
 # RFC 7518 section 3.2: an HS256 key needs at least 256 bits.

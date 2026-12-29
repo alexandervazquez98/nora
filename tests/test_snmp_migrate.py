@@ -21,11 +21,10 @@ These tests pin the public contract for the slice-4
 
 Named tests for PR 4 (slice 4 commit 3):
 
-* ``test_migrate_requires_hitl_approval_token``
+* ``test_migrate_requires_an_approval``
 * ``test_migrate_make_before_break_migrates_online_active_first``
 * ``test_migrate_excludes_pre_existing_offline_subscribers``
 * ``test_migrate_rolls_back_within_timeout_on_loss_of_management``
-* ``test_migrate_autonomous_call_raises_autonomous_mutation_rejected``
 * ``test_migrate_emits_intervention_record_on_completion``
 
 Zero-Leakage: only TEST-NET-1 (``192.0.2.x``) host literals; no real
@@ -34,7 +33,6 @@ IPs, hostnames, serials, or credentials.
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from collections.abc import Callable
@@ -47,6 +45,7 @@ import yaml
 from nora.config import Settings
 from nora.drivers.inventory import Inventory
 from nora.drivers.oid_catalog import OidCatalog, OidCatalogRegistry
+from tests.approvals import approve, refuse
 
 # ---------------------------------------------------------------------------
 # Helpers — inventory + catalog + fake client.
@@ -309,20 +308,6 @@ def _build_driver(
     return driver
 
 
-def _mint_valid_token(operator_id: str = "tester") -> str:
-    """Mint a stub approval token + JSON-encode it for the verifier."""
-    from pydantic import SecretStr
-
-    from nora.hitl.tokens import mint_token
-
-    token_obj = mint_token(
-        operator_id,
-        ttl_seconds=900,
-        signing_key=SecretStr("test-snmp-migrate-hmac-key"),
-    )
-    return json.dumps(token_obj.model_dump(mode="json"))
-
-
 def _settings_with_rollback_timeout(
     seconds: int,
     *,
@@ -344,26 +329,14 @@ def _settings_with_rollback_timeout(
 
 
 # ---------------------------------------------------------------------------
-# Named test #1 — migrate_requires_hitl_approval_token
+# Named test #1 — migrate_requires_an_approval
 # ---------------------------------------------------------------------------
 
 
-def test_migrate_requires_hitl_approval_token(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``fetch_migrate`` raises ``AutonomousMutationRejected`` on missing/invalid tokens.
-
-    Per `pmp450i-radio-tools/spec.md` sub-cluster 3 requirement
-    "Approval Token Contract": the migration tool MUST call
-    :func:`nora.hitl.tokens.verify_approval_token` FIRST; missing or
-    invalid tokens raise the literal-typed exception with the
-    **literal** message ``"autonomous device mutation rejected:
-    HITL approval token required"``. No SNMP SET frame is emitted.
-    """
+def test_migrate_requires_an_approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a person's approval no SNMP SET frame is emitted."""
     from nora.drivers.exceptions import AutonomousMutationRejected
     from nora.drivers.snmp_pmp450i.migrate import fetch_migrate
-
-    expected = "autonomous device mutation rejected: HITL approval token required"
 
     inv = _build_inventory(tmp_path)
     registry = _build_catalog(firmware="15.2.1")
@@ -386,43 +359,18 @@ def test_migrate_requires_hitl_approval_token(
         lambda *args, **kwargs: [],
     )
 
-    # Path 1: missing token (None).
-    with pytest.raises(AutonomousMutationRejected) as exc_info:
+    with pytest.raises(AutonomousMutationRejected, match="not approved"):
         fetch_migrate(
             driver=driver,
             device_id="ap-7400-01",
-            approval_token=None,
+            request_approval=refuse,
             target_frequency_mhz=5800.0,
             settings=settings,
         )
-    assert str(exc_info.value) == expected
-
-    # Path 2: invalid token (empty string).
-    with pytest.raises(AutonomousMutationRejected) as exc_info:
-        fetch_migrate(
-            driver=driver,
-            device_id="ap-7400-01",
-            approval_token="",
-            target_frequency_mhz=5800.0,
-            settings=settings,
-        )
-    assert str(exc_info.value) == expected
-
-    # Path 3: invalid token (non-JSON garbage).
-    with pytest.raises(AutonomousMutationRejected) as exc_info:
-        fetch_migrate(
-            driver=driver,
-            device_id="ap-7400-01",
-            approval_token="expired-or-bogus",
-            target_frequency_mhz=5800.0,
-            settings=settings,
-        )
-    assert str(exc_info.value) == expected
 
     # Zero SET frames emitted — the gate fires before any wire mutation.
     assert canned._set_calls == [], (
-        f"migrate MUST NOT emit SET frames when the approval token is rejected; "
-        f"got {canned._set_calls!r}"
+        f"migrate MUST NOT emit SET frames without an approval; got {canned._set_calls!r}"
     )
 
 
@@ -494,11 +442,10 @@ def test_migrate_make_before_break_migrates_online_active_first(
         },
     )
 
-    valid_token = _mint_valid_token()
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -584,11 +531,10 @@ def test_migrate_excludes_pre_existing_offline_subscribers(
         },
     )
 
-    valid_token = _mint_valid_token()
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -673,8 +619,6 @@ def test_migrate_rolls_back_within_timeout_on_loss_of_management(
 
     monkeypatch.setattr(migrate_mod, "save_intervention_record", fake_save)
 
-    valid_token = _mint_valid_token()
-
     # Start the migration in a thread so we can fire the rollback callback
     # without blocking the test on the real Timer.
     result_box: dict[str, Any] = {}
@@ -683,7 +627,7 @@ def test_migrate_rolls_back_within_timeout_on_loss_of_management(
         result_box["result"] = migrate_mod.fetch_migrate(
             driver=driver,
             device_id="ap-7400-01",
-            approval_token=valid_token,
+            request_approval=approve,
             target_frequency_mhz=5800.0,
             settings=settings,
         )
@@ -720,55 +664,6 @@ def test_migrate_rolls_back_within_timeout_on_loss_of_management(
     )
     assert canned._set_calls[-1].startswith("1.3.6.1.4.1.161.19.3.1.4.1.38.0="), (
         f"Revert SET MUST target the prior-carrier OID; got {canned._set_calls[-1]!r}"
-    )
-
-
-# ---------------------------------------------------------------------------
-# Named test #5 — migrate_autonomous_call_raises_autonomous_mutation_rejected
-# ---------------------------------------------------------------------------
-
-
-def test_migrate_autonomous_call_raises_autonomous_mutation_rejected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Direct call without a token raises the literal exception.
-
-    Per `pmp450i-radio-tools/spec.md` sub-cluster 3 requirement
-    "Approval Token Contract": the verifier seam fires for ANY
-    caller that bypasses the MCP wrapper — including direct
-    library calls. The literal ``AutonomousMutationRejected``
-    message is the contract.
-    """
-    from nora.drivers.exceptions import AutonomousMutationRejected
-    from nora.drivers.snmp_pmp450i.migrate import fetch_migrate
-
-    expected = "autonomous device mutation rejected: HITL approval token required"
-
-    inv = _build_inventory(tmp_path)
-    registry = _build_catalog(firmware="15.2.1")
-    canned = _FakeSnmpClient(values={})
-    settings = _settings_with_rollback_timeout(60)
-    driver = _build_driver(inventory=inv, registry=registry, canned=canned, settings=settings)
-
-    monkeypatch.setattr(
-        "nora.drivers.snmp_pmp450i.subscribers.search_intervention_history",
-        lambda *args, **kwargs: [],
-    )
-
-    # Direct library call without any approval token.
-    with pytest.raises(AutonomousMutationRejected) as exc_info:
-        fetch_migrate(
-            driver=driver,
-            device_id="ap-7400-01",
-            approval_token=None,
-            target_frequency_mhz=5800.0,
-            settings=settings,
-        )
-    assert str(exc_info.value) == expected
-
-    # Zero SET frames emitted.
-    assert canned._set_calls == [], (
-        f"Autonomous call MUST NOT emit SET frames; got {canned._set_calls!r}"
     )
 
 
@@ -833,11 +728,10 @@ def test_migrate_emits_intervention_record_on_completion(
 
     monkeypatch.setattr(migrate_mod, "save_intervention_record", fake_save)
 
-    valid_token = _mint_valid_token()
     migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -1001,20 +895,19 @@ def test_fetch_migrate_emulation_dry_run_when_client_lacks_apply_oid(
     monkeypatch.setattr(migrate_mod, "_cancel_rollback_watchdog", lambda *a, **kw: None)
     monkeypatch.setattr(migrate_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    valid_token = _mint_valid_token()
+    spent: list[Any] = []
+    monkeypatch.setattr(migrate_mod, "spend_approval", spent.append)
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=target_freq_mhz,
         settings=settings,
     )
 
+    # A dry run changes nothing, so the approval is not used.
+    assert spent == []
     # Dry-run typed result.
-    # A dry run changes nothing, so the approval is still valid.
-    from nora.hitl.tokens import verify_approval_token
-
-    verify_approval_token(valid_token, signing_key=settings.nora_hitl_signing_key)
     assert result["dry_run"] is True, (
         f"V2C-shaped client MUST produce a dry-run result; got {result!r}"
     )
@@ -1087,11 +980,10 @@ def test_fetch_migrate_emulation_skips_watchdog_on_dry_run(
     monkeypatch.setattr(migrate_mod, "_start_rollback_watchdog", fake_start_watchdog)
     monkeypatch.setattr(migrate_mod, "_cancel_rollback_watchdog", lambda *a, **kw: None)
 
-    valid_token = _mint_valid_token()
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -1148,13 +1040,12 @@ def test_fetch_migrate_emulation_does_not_call_apply_oid_unavailable(
     # Compile-time seam: ``hasattr`` must be the gate.
     assert not hasattr(stub, "apply_oid"), "V2C-shaped stub MUST lack apply_oid — the dry-run gate"
 
-    valid_token = _mint_valid_token()
     # If the gate is missing, this call raises ``AttributeError``. A
     # clean return is the assertion.
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -1215,11 +1106,10 @@ def test_fetch_migrate_real_set_still_works_via_set(
     monkeypatch.setattr(migrate_mod, "_wait_for_management_reachability", lambda **kw: True)
     monkeypatch.setattr(migrate_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    valid_token = _mint_valid_token()
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=target_freq_mhz,
         settings=settings,
     )
@@ -1464,11 +1354,10 @@ def test_preflight_passes_when_ap_and_all_sms_reachable(
     monkeypatch.setattr(migrate_mod, "_wait_for_management_reachability", lambda **kw: True)
     monkeypatch.setattr(migrate_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    valid_token = _mint_valid_token()
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -1511,7 +1400,7 @@ def test_preflight_raises_when_one_sm_unreachable(
         migrate_mod.fetch_migrate(
             driver=driver,
             device_id="ap-7400-01",
-            approval_token=_mint_valid_token(),
+            request_approval=approve,
             target_frequency_mhz=5800.0,
             settings=settings,
         )
@@ -1558,7 +1447,7 @@ def test_preflight_raises_when_one_sm_wrong_community(
         migrate_mod.fetch_migrate(
             driver=driver,
             device_id="ap-7400-01",
-            approval_token=_mint_valid_token(),
+            request_approval=approve,
             target_frequency_mhz=5800.0,
             settings=settings,
         )
@@ -1602,7 +1491,7 @@ def test_preflight_raises_when_sm_not_in_inventory(
         migrate_mod.fetch_migrate(
             driver=driver,
             device_id="ap-7400-01",
-            approval_token=_mint_valid_token(),
+            request_approval=approve,
             target_frequency_mhz=5800.0,
             settings=settings,
         )
@@ -1650,7 +1539,7 @@ def test_preflight_raises_when_ap_unreachable(
         migrate_mod.fetch_migrate(
             driver=driver,
             device_id="ap-7400-01",
-            approval_token=_mint_valid_token(),
+            request_approval=approve,
             target_frequency_mhz=5800.0,
             settings=settings,
         )
@@ -1662,17 +1551,13 @@ def test_preflight_raises_when_ap_unreachable(
     )
 
 
-def test_preflight_does_not_consume_hitl_token_on_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_preflight_failure_asks_nobody(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """WU-A decision: pre-flight fails BEFORE the HITL gate.
 
-    The operator does not pay for an approval token on a known-bad
-    migration.
+    Nobody is asked to approve a known-bad migration.
     """
     from nora.drivers.exceptions import CommunityValidationFailed, NetworkUnreachableError
     from nora.drivers.snmp_pmp450i import migrate as migrate_mod
-    from nora.hitl import tokens as hitl_tokens_mod
 
     inv = _build_inventory_with_sms(tmp_path, sm_luids=("001",))
     registry = _build_catalog(firmware="15.2.1")
@@ -1692,30 +1577,22 @@ def test_preflight_does_not_consume_hitl_token_on_failure(
         lambda **kw: _fake_sm_summary(online_luids=("001",), degraded_luids=()),
     )
 
-    verify_calls: list[Any] = []
+    asked: list[Any] = []
 
-    def spy_verify(token: Any, **kw: Any) -> None:
-        verify_calls.append(token)
-        # The token would be valid here; the gate fires if reached.
-        return None
-
-    monkeypatch.setattr(hitl_tokens_mod, "verify_approval_token", spy_verify)
-    monkeypatch.setattr(migrate_mod, "verify_approval_token", spy_verify)
+    def ask(request: Any) -> Any:
+        asked.append(request)
+        return approve(request)
 
     with pytest.raises(CommunityValidationFailed):
         migrate_mod.fetch_migrate(
             driver=driver,
             device_id="ap-7400-01",
-            approval_token=_mint_valid_token(),
+            request_approval=ask,
             target_frequency_mhz=5800.0,
             settings=settings,
         )
 
-    # Crucial: the HITL verifier was NOT called because the pre-flight
-    # failed first.
-    assert verify_calls == [], (
-        f"HITL token verifier MUST NOT run when pre-flight fails; got {verify_calls!r}"
-    )
+    assert asked == []
 
 
 def _fake_sm_summary(
@@ -1878,7 +1755,7 @@ def test_preflight_succeeds_with_adhoc_registered_sms(
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=_mint_valid_token(),
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -1948,7 +1825,7 @@ def test_preflight_with_sm_communities_override_unlocks_missing_inventory_sms(
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=_mint_valid_token(),
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
         sm_communities={"192.0.2.99": "override-c"},  # IP override
@@ -2007,7 +1884,7 @@ def test_preflight_missing_inventory_entry_message_includes_ip(
         migrate_mod.fetch_migrate(
             driver=driver,
             device_id="ap-7400-01",
-            approval_token=_mint_valid_token(),
+            request_approval=approve,
             target_frequency_mhz=5800.0,
             settings=settings,
         )
@@ -2100,7 +1977,7 @@ def test_preflight_sm_host_uses_live_sm_table_when_inventory_is_stale(
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=_mint_valid_token(),
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -2180,7 +2057,7 @@ def test_preflight_sm_host_does_not_override_when_inventory_matches(
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=_mint_valid_token(),
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -2296,7 +2173,7 @@ def test_preflight_tier3_substring_fallback_behavior_unchanged(
     result = migrate_mod.fetch_migrate(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=_mint_valid_token(),
+        request_approval=approve,
         target_frequency_mhz=5800.0,
         settings=settings,
     )
@@ -2321,11 +2198,10 @@ def test_preflight_tier3_substring_fallback_behavior_unchanged(
 
 
 __all__ = [
-    "test_migrate_requires_hitl_approval_token",
+    "test_migrate_requires_an_approval",
     "test_migrate_make_before_break_migrates_online_active_first",
     "test_migrate_excludes_pre_existing_offline_subscribers",
     "test_migrate_rolls_back_within_timeout_on_loss_of_management",
-    "test_migrate_autonomous_call_raises_autonomous_mutation_rejected",
     "test_migrate_emits_intervention_record_on_completion",
     "test_fetch_migrate_emulation_dry_run_when_client_lacks_apply_oid",
     "test_fetch_migrate_emulation_skips_watchdog_on_dry_run",
@@ -2340,7 +2216,7 @@ __all__ = [
     "test_preflight_raises_when_one_sm_wrong_community",
     "test_preflight_raises_when_sm_not_in_inventory",
     "test_preflight_raises_when_ap_unreachable",
-    "test_preflight_does_not_consume_hitl_token_on_failure",
+    "test_preflight_failure_asks_nobody",
     # WU-1 (issue #92) — ad-hoc registered SM regression tests.
     # These three tests pin the new IP-based resolver contract:
     # ad-hoc SMs succeed, ``sm_communities`` overrides unlock the
@@ -2381,7 +2257,7 @@ def _migrate_radio(
     *,
     radio: _FakeSnmpClient,
     target_mhz: float,
-    token: str | None = None,
+    refused: bool = False,
     device_id: str = "ap-7400-01",
     records: list[dict[str, Any]] | None = None,
     save: Any = None,
@@ -2415,7 +2291,7 @@ def _migrate_radio(
     result: dict[str, Any] = migrate_mod.fetch_migrate(
         driver=driver,
         device_id=device_id,
-        approval_token=_mint_valid_token() if token is None else token,
+        request_approval=refuse if refused else approve,
         target_frequency_mhz=target_mhz,
         settings=settings,
     )
@@ -2434,21 +2310,19 @@ def _migrate_radio(
         (3650.0, 5_800_000, None),
     ],
 )
-@pytest.mark.parametrize("token", [None, "bogus"], ids=["valid-token", "bad-token"])
 def test_migrate_rejects_target_outside_radio_band(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     target_mhz: float,
     carrier_khz: int | None,
     band_enum: int | None,
-    token: str | None,
 ) -> None:
-    """An out-of-band target fails before the token check, with no SET frame."""
+    """An out-of-band target fails before anyone is asked, with no SET frame."""
     from nora.drivers.exceptions import TargetFrequencyOutOfBand
 
     radio = _radio(carrier_khz, band_enum)
     with pytest.raises(TargetFrequencyOutOfBand) as exc_info:
-        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=target_mhz, token=token)
+        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=target_mhz, refused=True)
     assert "ap-7400-01" in str(exc_info.value)
     assert str(target_mhz) in str(exc_info.value)
     assert radio._set_calls == []
@@ -2529,7 +2403,7 @@ def test_migrate_accepts_the_radio_ip_as_device_id(
     assert [r["record_name"] for r in records] == ["RF migration of ap-7400-01 to 4940.0 MHz"]
 
 
-def test_migrate_by_ip_keeps_the_token_and_band_guards(
+def test_migrate_by_ip_keeps_the_approval_and_band_guards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from nora.drivers.exceptions import AutonomousMutationRejected, TargetFrequencyOutOfBand
@@ -2541,7 +2415,7 @@ def test_migrate_by_ip_keeps_the_token_and_band_guards(
             monkeypatch,
             radio=radio,
             target_mhz=4940.0,
-            token="bogus",
+            refused=True,
             device_id="192.0.2.10",
         )
     with pytest.raises(TargetFrequencyOutOfBand, match="^ap-7400-01: "):
@@ -2595,37 +2469,46 @@ def test_migrate_reports_when_the_record_was_not_saved(
     assert result["record_id"] is None
 
 
-def test_migrate_spends_the_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A second migration with the same approval is refused, with no SET frame."""
-    from nora.drivers.exceptions import AutonomousMutationRejected
-
-    token = _mint_valid_token()
-    radio = _radio(4_920_000, 5)
-    _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4940.0, token=token)
-    with pytest.raises(AutonomousMutationRejected, match="already used"):
-        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4960.0, token=token)
-    assert radio._set_calls == [f"{_CARRIER_OID}=4940000"]
-
-
-def test_migrate_rejected_before_the_change_keeps_the_token(
+def test_migrate_uses_the_approval_only_when_it_changes_the_radio(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An out-of-band target does not cost the operator a new approval."""
     from nora.drivers.exceptions import TargetFrequencyOutOfBand
+    from nora.drivers.snmp_pmp450i import migrate as migrate_mod
 
-    token = _mint_valid_token()
+    spent: list[Any] = []
+    monkeypatch.setattr(migrate_mod, "spend_approval", spent.append)
     radio = _radio(4_920_000, 5)
     with pytest.raises(TargetFrequencyOutOfBand):
-        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=3600.0, token=token)
-    _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4940.0, token=token)
+        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=3600.0)
+    assert spent == []
+    _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4940.0)
+    assert len(spent) == 1
     assert radio._set_calls == [f"{_CARRIER_OID}=4940000"]
 
 
-def test_migrate_that_fails_at_the_set_still_spends_the_token(
+def test_migrate_with_a_used_approval_sends_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nora.drivers.exceptions import AutonomousMutationRejected
+    from nora.drivers.snmp_pmp450i import migrate as migrate_mod
+
+    def used(_approval: Any) -> None:
+        raise AutonomousMutationRejected("already used")
+
+    monkeypatch.setattr(migrate_mod, "spend_approval", used)
+    radio = _radio(4_920_000, 5)
+    with pytest.raises(AutonomousMutationRejected, match="already used"):
+        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4940.0)
+    assert radio._set_calls == []
+
+
+def test_migrate_that_fails_at_the_set_still_uses_the_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The radio may have applied the SET, so repeating needs a new approval."""
-    from nora.drivers.exceptions import AutonomousMutationRejected, SnmpTimeoutError
+    from nora.drivers.exceptions import SnmpTimeoutError
+    from nora.drivers.snmp_pmp450i import migrate as migrate_mod
 
     class _TimeoutOnSet(_FakeSnmpClient):
         def set(self, oid: str, value: Any) -> None:
@@ -2634,9 +2517,8 @@ def test_migrate_that_fails_at_the_set_still_spends_the_token(
 
     source = _radio(4_920_000, 5)
     radio = _TimeoutOnSet(values=source._values, walk_results=source._walk_results)
-    token = _mint_valid_token()
+    spent: list[Any] = []
+    monkeypatch.setattr(migrate_mod, "spend_approval", spent.append)
     with pytest.raises(SnmpTimeoutError):
-        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4940.0, token=token)
-    with pytest.raises(AutonomousMutationRejected, match="already used"):
-        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4940.0, token=token)
-    assert len(radio._set_calls) == 1
+        _migrate_radio(tmp_path, monkeypatch, radio=radio, target_mhz=4940.0)
+    assert len(spent) == len(radio._set_calls) == 1

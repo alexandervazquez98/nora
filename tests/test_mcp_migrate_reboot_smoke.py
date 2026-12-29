@@ -225,11 +225,11 @@ def _assert_names_expected_exception(text: str) -> None:
 def test_mcp_migrate_radio_frequency_surfaces_tool_error(
     mcp_http_client: McpHttpClient,
 ) -> None:
-    """A bad token + unknown device surfaces an MCP tool-error, not a protocol error.
+    """An unknown device surfaces an MCP tool-error, not a protocol error.
 
     Proves the operator-facing error contract survives the transport: an
-    orchestrator that dispatched ``snmp_migrate_radio_frequency`` with an
-    invalid ``approval_token`` and a TEST-NET-1 placeholder device_id
+    orchestrator that dispatched ``snmp_migrate_radio_frequency`` with a
+    TEST-NET-1 placeholder device_id
     receives a structured tool-error rather than a JSON-RPC protocol
     error.
 
@@ -249,9 +249,8 @@ def test_mcp_migrate_radio_frequency_surfaces_tool_error(
             # TEST-NET-1 placeholder per Zero-Leakage: no real IP, no real
             # community. The empty hermetic inventory the fixture seeds
             # has no device for this IP; fetch_migrate's device resolver
-            # fires before the HITL token check.
+            # fires before anyone is asked to approve.
             "device_id": placeholder_device,
-            "approval_token": "invalid-token-skip-pre-flight",
             "target_frequency_mhz": 5800.0,
         },
         request_id=10,
@@ -274,7 +273,7 @@ def test_mcp_migrate_radio_frequency_surfaces_tool_error(
 def test_mcp_reboot_radio_surfaces_tool_error(
     mcp_http_client: McpHttpClient,
 ) -> None:
-    """Same contract as migrate: a bad token + unknown device surfaces a tool error.
+    """Same contract as migrate: an unknown device surfaces a tool error.
 
     Reboot has its own exception paths (DeviceNotFoundError,
     CatalogNotFound, LookupError per the WU-C spec). The smoke test only
@@ -288,13 +287,12 @@ def test_mcp_reboot_radio_surfaces_tool_error(
         name="snmp_reboot_radio",
         arguments={
             "device_id": "192.0.2.1",
-            "approval_token": "invalid-token-skip-pre-flight",
         },
         request_id=11,
     )
 
     text = _assert_tool_error_envelope(response, request_id=11)
-    _assert_names_expected_exception(text)
+    assert "192.0.2.1" in text
 
 
 def test_mcp_dryrun_section_documented_in_operations() -> None:

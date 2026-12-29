@@ -84,10 +84,9 @@ _SERVER_INSTRUCTIONS = (
     "outages. The `save_intervention_record` tool writes one record under the "
     "configured interventions directory (atomic `tmp + fsync + os.replace`; "
     "sanitised on disk; no HITL gate — record-keeping blast-radius is recoverable "
-    "by deleting the file). The `snmp_migrate_radio_frequency` tool mutates "
-    "device state and requires an HITL approval token; missing or invalid tokens "
-    "raise `AutonomousMutationRejected` (autonomous device mutation rejected: "
-    "HITL approval token required). Adhere strictly to Zero-Leakage: never echo "
+    "by deleting the file). `snmp_migrate_radio_frequency` and `snmp_reboot_radio` "
+    "change the radio only after a person approves; NORA asks for that approval "
+    "itself, and you cannot give it. Adhere strictly to Zero-Leakage: never echo "
     "raw credentials, private IPs, or MAC addresses."
 )
 
@@ -417,12 +416,9 @@ def snmp_run_spectrum_analysis(
 # `2026-09-13-pmp450i-production-surface`).
 #
 # Delegates to ``nora.drivers.snmp_pmp450i.migrate.fetch_migrate``
-# which calls ``nora.hitl.tokens.verify_approval_token`` BEFORE any
-# SNMP SET frame is emitted. Missing or invalid tokens raise
-# :class:`AutonomousMutationRejected` with the literal
-# "autonomous device mutation rejected: HITL approval token
-# required" message (the contract seam pinned by
-# ``tests/test_hitl_tokens.py``).
+# which asks for a person's approval (``nora.hitl.gate``) BEFORE any
+# SNMP SET frame is emitted. Without it,
+# :class:`AutonomousMutationRejected` says why.
 # ---------------------------------------------------------------------------
 
 
@@ -430,14 +426,13 @@ def snmp_run_spectrum_analysis(
 def snmp_migrate_radio_frequency(
     device_id: str,
     target_frequency_mhz: float,
-    approval_token: str | None = None,
     sm_communities: dict[str, str] | None = None,
     approval_reference: str | None = None,
 ) -> dict[str, Any]:
     """Migrate a PMP 450i AP to ``target_frequency_mhz`` (HITL-gated).
 
-    Leave ``approval_token`` and ``approval_reference`` out: NORA then asks
-    the signed-in person in a dialog that shows the radio and the change.
+    Leave ``approval_reference`` out: NORA then asks the signed-in person
+    in a dialog that shows the radio and the change.
     If it cannot ask, the error gives a reference. Pass it as
     ``approval_reference`` once the operator says they approved it.
 
@@ -454,7 +449,7 @@ def snmp_migrate_radio_frequency(
     "Approval Token Contract", "Rollback Watchdog With Timeout",
     "Make-Before-Break Order + PRE_EXISTING_OFFLINE Exclusion", and
     "Intervention Record Emission On Migration Completion": the
-    tool requires an HITL approval token, follows make-before-break
+    tool requires a person's approval, follows make-before-break
     (ONLINE_ACTIVE → ACTIVE_DEGRADED → AP carrier), and emits one
     ``POST_MIGRATION_VERIFIED`` (success) or ``SAFETY_ABORT``
     (rollback) intervention record per completion. The ``stage``
@@ -478,15 +473,13 @@ def snmp_migrate_radio_frequency(
     only the source label.
     """
     from nora.drivers.snmp_pmp450i.migrate import fetch_migrate
-    from nora.hitl.gate import reject_two_approvals, request_approval
+    from nora.hitl.gate import request_approval
 
-    reject_two_approvals(approval_token, approval_reference)
     driver = get_driver()
     settings = get_runtime_state()
     result = fetch_migrate(
         driver=driver,
         device_id=device_id,
-        approval_token=approval_token,
         target_frequency_mhz=target_frequency_mhz,
         settings=settings,
         sm_communities=sm_communities,
@@ -755,10 +748,8 @@ def hitl_mint_token(
 # PMP 450i HITL-gated reboot tool — WU-C (feat/multi-community-band-reboot).
 #
 # Delegates to ``nora.drivers.snmp_pmp450i.reboot.fetch_reboot`` which
-# calls ``nora.hitl.tokens.verify_approval_token`` BEFORE any SNMP SET
-# frame. Missing or invalid tokens raise
-# :class:`AutonomousMutationRejected` with the literal "autonomous
-# device mutation rejected: HITL approval token required" message.
+# asks for a person's approval (``nora.hitl.gate``) BEFORE any SNMP SET
+# frame. Without it, :class:`AutonomousMutationRejected` says why.
 #
 # The reboot reads the radio's ``rebootIfRequired`` OID
 # (catalog v2 — see commit ``f85f2ae``). When the firmware votes
@@ -767,24 +758,21 @@ def hitl_mint_token(
 # over the table-driven band-crossing detector.
 #
 # Per ``feat/multi-community-band-reboot`` decision "Tier-2 invariant:
-# snmp_reboot_radio is independently HITL-gated": the orchestrator
-# must mint a SECOND ``nora hitl mint`` token after a successful
-# ``snmp_migrate_radio_frequency`` whenever ``MigrationResult.band_crossing``
-# is True. Two HITL tokens in that flow (migration + reboot) — the
-# cost is justified because reboot is independently disruptive.
+# snmp_reboot_radio is independently HITL-gated": the reboot after a
+# ``snmp_migrate_radio_frequency`` with ``MigrationResult.band_crossing``
+# needs its own approval, because reboot is independently disruptive.
 # ---------------------------------------------------------------------------
 
 
 @mcp.tool
 def snmp_reboot_radio(
     device_id: str,
-    approval_token: str | None = None,
     approval_reference: str | None = None,
 ) -> dict[str, Any]:
     """Reboot a PMP 450i radio under explicit operator confirmation (WU-C).
 
-    Leave ``approval_token`` and ``approval_reference`` out: NORA then asks
-    the signed-in person in a dialog that shows the radio and the change.
+    Leave ``approval_reference`` out: NORA then asks the signed-in person
+    in a dialog that shows the radio and the change.
     If it cannot ask, the error gives a reference. Pass it as
     ``approval_reference`` once the operator says they approved it.
 
@@ -816,19 +804,15 @@ def snmp_reboot_radio(
     instead of raising ``AttributeError``. Write mutations stay
     out of scope.
 
-    Per WU-A (`snmp_migrate_radio_frequency` pre-flight): the
-    orchestrator MUST mint a fresh HITL token for this tool after
-    every successful migration that returned
-    ``band_crossing=True``. Each token authorises one mutation, so the
-    migration token is rejected here.
+    An approval covers one change: the reboot after a migration that
+    returned ``band_crossing=True`` needs its own.
 
     Returns:
         A dict matching the :class:`RebootResult` schema.
 
     Raises:
-        AutonomousMutationRejected: missing or invalid HITL
-            approval token. The literal message is the contract
-            seam.
+        AutonomousMutationRejected: nobody approved the reboot. The
+            message says why.
         DeviceNotFoundError: unknown ``device_id``.
         CatalogNotFoundError: no catalog for the device's
             ``(vendor, model, firmware)`` triple.
@@ -838,15 +822,13 @@ def snmp_reboot_radio(
             loudly).
     """
     from nora.drivers.snmp_pmp450i.reboot import fetch_reboot
-    from nora.hitl.gate import reject_two_approvals, request_approval
+    from nora.hitl.gate import request_approval
 
-    reject_two_approvals(approval_token, approval_reference)
     driver = get_driver()
     settings = get_runtime_state()
     result = fetch_reboot(
         driver=driver,
         device_id=device_id,
-        approval_token=approval_token,
         settings=settings,
         request_approval=lambda request: request_approval(request, settings, approval_reference),
     )
@@ -1561,7 +1543,7 @@ _EXPECTED_TOOL_TIERS: dict[str, int] = {
     # independently disruptive so it carries its own HITL gate.
     # Same tier as the migration tool because the wire-level
     # impact is identical: the radio drops all subscribers during
-    # the reboot cycle. Two HITL tokens in the band-crossing flow.
+    # the reboot cycle. Two approvals in the band-crossing flow.
     "snmp_reboot_radio": 2,
     # Issues the tokens that authorise the mutations above.
     "hitl_mint_token": 2,
