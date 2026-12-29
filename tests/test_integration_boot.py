@@ -188,7 +188,6 @@ def test_subprocess_nora_mcp_exposes_fifteen_tools(
         "correlate_sector_interference",
         "save_intervention_record",
         "register_device",
-        "hitl_mint_token",
         "snmp_reboot_radio",
         # Issue #61 / PR1 WU-1.5 — ICMP stability probe (Tier 0).
         "icmp_run_sector_stability_probe",
@@ -226,7 +225,6 @@ def test_subprocess_python_dash_m_nora_exposes_same_tools(
         "correlate_sector_interference",
         "save_intervention_record",
         "register_device",
-        "hitl_mint_token",
         "snmp_reboot_radio",
         # Issue #61 / PR1 WU-1.5 — ICMP stability probe (Tier 0).
         "icmp_run_sector_stability_probe",

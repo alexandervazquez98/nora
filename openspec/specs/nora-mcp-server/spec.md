@@ -160,7 +160,7 @@ The three intervention tools SHALL NOT mutate any file. `tests/intervention_memo
 
 ### Requirement: R-NEW-4 — One-Way Cross-Capability Dependency Direction
 
-`src/nora/server.py` MAY import from `nora.intervention_memory.tools`, `nora.intervention_writer.writer`, `nora.drivers.snmp_pmp450i.driver`, `nora.hitl.tokens`, `nora.drivers.interface`, `nora.drivers.resolver`. No module under those packages SHALL import from `nora.server`. (Previously: two consumer packages; now six.)
+`src/nora/server.py` MAY import from `nora.intervention_memory.tools`, `nora.intervention_writer.writer`, `nora.drivers.snmp_pmp450i.driver`, `nora.hitl.gate`, `nora.drivers.interface`, `nora.drivers.resolver`. No module under those packages SHALL import from `nora.server`. (Previously: two consumer packages; now six.)
 
 #### Scenario: consumer packages do not import from `nora.server`
 
@@ -298,16 +298,14 @@ The `instructions` string SHALL advertise that `snmp_migrate_radio_frequency` re
 - GIVEN the `nora-mcp.service` unit is active
 - WHEN an operator edits `/etc/nora/nora-mcp.env` to `NORA_MCP_TRANSPORT=http` AND runs `sudo systemctl restart nora-mcp`
 - THEN the new transport is applied AND `daemon-reload` was NOT required for the env-only change
-### Requirement: R-NEW-7 — `nora hitl mint` Sub-Command
+### Requirement: R-NEW-7 — `nora hitl approve` Sub-Command
 
 `src/nora/__main__.py` SHALL dispatch on `argv[1]`: `mcp` → existing
-`cli.main()` boot; `hitl` → new
-`nora hitl mint --operator-id <id> --ttl-seconds <n>` CLI handler that
-emits a signed `HitlApprovalToken` JSON payload on stdout. Unknown
-sub-commands print help to stderr AND exit non-zero. `nora hitl mint`
-exits non-zero on missing/invalid arguments (`--operator-id` required,
-`--ttl-seconds` optional, default
-`Settings.nora_hitl_token_ttl_seconds`).
+`cli.main()` boot; `hitl` →
+`nora hitl approve <reference> --operator-id <id>`, which shows one stored
+change and approves it only if the person types `yes`. Unknown
+sub-commands print help to stderr AND exit non-zero. Exit codes:
+0 approved, 1 not approved, 2 error.
 
 #### Scenario: `nora` with no args still boots MCP (back-compat pinned)
 
@@ -318,22 +316,18 @@ exits non-zero on missing/invalid arguments (`--operator-id` required,
   surface is reachable via JSON-RPC (deprecation-alias tests
   `test_main_alias.py` and `test_integration_boot.py:323` stay green)
 
-#### Scenario: `nora hitl mint` emits a signed token
+#### Scenario: `nora hitl approve` approves a stored change
 
-- GIVEN `Settings.nora_hitl_signing_key` is a non-empty `SecretStr` AND
-  `Settings.nora_tool_specs_dir` is configured AND the operator runs
-  `nora hitl mint --operator-id alice --ttl-seconds 900`
-- WHEN the sub-command handler runs
-- THEN stdout carries one JSON line containing `operator_id`,
-  `issued_at`, `expires_at`, `token`, AND `signature` (non-empty)
-  AND exit code is `0`
+- GIVEN a pending reference
+- WHEN the person runs the command and types `yes`
+- THEN the change is approved under `--operator-id` AND exit code is `0`
 
-#### Scenario: `nora hitl mint` rejects invalid args
+#### Scenario: `nora hitl approve` rejects invalid args
 
-- GIVEN the operator runs `nora hitl mint` without `--operator-id`
+- GIVEN the operator runs `nora hitl approve` without `--operator-id`
 - WHEN the sub-command handler runs
 - THEN exit code is non-zero AND stderr names the missing argument
-  AND no token is emitted
+  AND nothing is approved
 
 #### Scenario: `nora` with unknown sub-command exits non-zero with help
 
@@ -407,7 +401,7 @@ approach"). A separate `nora-hitl` console script is **rejected**
 ## Cross-References
 
 `tool-service-impact-tiers` (CLI shape driver), `hitl-approval-tokens`
-(`nora hitl mint` output contract), `pmp450i-radio-tools`
+(`nora hitl approve` contract), `pmp450i-radio-tools`
 (`operator_confirmed` wire field declared here, gate enforced there),
 `prompt-registry` (multi-dir scan wired at boot),
 `secure-configuration` (two new settings read at boot).

@@ -23,11 +23,11 @@ The MCP server enforces a strict contract: every `@mcp.tool` registered in `src/
 
 When adding a new tool, follow these steps in order:
 
-1. **Implement the tool.** Add `@mcp.tool def <tool>(...)` in `src/nora/server.py` with the typed signature, governance gate (`operator_confirmed` / `approval_token` where applicable), and Zero-Leakage sanitiser coverage.
+1. **Implement the tool.** Add `@mcp.tool def <tool>(...)` in `src/nora/server.py` with the typed signature, governance gate (`operator_confirmed` / a person's approval where applicable), and Zero-Leakage sanitiser coverage.
 2. **Choose the tier.** Read [`openspec/specs/tool-service-impact-tiers/spec.md`](../../openspec/specs/tool-service-impact-tiers/spec.md) and pick the tier that matches the tool's wire-level impact. The three tiers are:
    - **Tier 0** — read-only / passive telemetry; no operator gate.
    - **Tier 1** — active telemetry or potentially disruptive probe; server-side `operator_confirmed=True` gate.
-   - **Tier 2** — service-affecting mutation; cryptographic HITL approval token required.
+   - **Tier 2** — service-affecting mutation; a person's approval required.
 3. **Author the spec file.** Create `docs/tool_specs/<tool>.md` with the front-matter schema above and a Markdown body that documents:
    - **Tier** — restate the tier and the governance protocol it implies.
    - **Operational impact** — what the tool actually does on the wire; what state changes; what failure modes.
@@ -77,11 +77,10 @@ Pause & Clearance Gate — agent MUST explain necessity and request operator cle
 
 ### Tier 2 — Service-Affecting Mutations (Write / Config)
 
-Strict HITL Gate — halt. Valid ticket + maintenance window + cryptographic HITL token.
+Strict HITL Gate — halt. Valid ticket + maintenance window + a person's approval, in a dialog or with `nora hitl approve`.
 
 | Tool | Spec |
 |------|------|
-| `hitl_mint_token` | [hitl_mint_token.md](./hitl_mint_token.md) |
 | `save_intervention_record` | [save_intervention_record.md](./save_intervention_record.md) |
 | `snmp_migrate_radio_frequency` | [snmp_migrate_radio_frequency.md](./snmp_migrate_radio_frequency.md) |
 | `snmp_reboot_radio` | [snmp_reboot_radio.md](./snmp_reboot_radio.md) |

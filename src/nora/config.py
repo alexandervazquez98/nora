@@ -108,11 +108,9 @@ class Settings(BaseSettings):
     # acceptance.
     nora_hitl_token_ttl_seconds: int = 900
     # Issue #43 / `2026-09-15-3tier-tool-governance`: HMAC-SHA256 signing
-    # key for HITL approval tokens. Mirrors `nora_oid_catalog_signing_key`
-    # (catalog HMAC). Lazy fail-closed: empty / missing key raises
-    # `AutonomousMutationRejected` at first Tier-2 invocation
-    # (`mint_token` / `verify_approval_token`); Tier-0 / Tier-1 boot
-    # proceeds regardless.
+    # key for the approvals given with `nora hitl approve`. Mirrors
+    # `nora_oid_catalog_signing_key` (catalog HMAC). Without it NORA gives
+    # no approval references; boot proceeds regardless.
     nora_hitl_signing_key: SecretStr | None = None
     # SQLite file with the changes waiting for `nora hitl approve`. The
     # server and the CLI must use the same file.
@@ -121,13 +119,6 @@ class Settings(BaseSettings):
     # to verify who answers an approval dialog. Needs at least 32 bytes;
     # empty means dialogs are off.
     nora_chat_identity_jwt_secret: SecretStr | None = None
-    # WU-4 / PR #44 follow-up plan: gate for the `hitl_mint_token` MCP
-    # admin tool. Per user decision 2026-09-17, default is True (ON)
-    # so NOC operators without terminal access can mint tokens from
-    # chat. Set `NORA_HITL_ADMIN_ENABLED=false` to opt out and force
-    # the CLI-only minting path. Future operator-id allowlist is an
-    # open follow-up; do NOT add here.
-    nora_hitl_admin_enabled: bool = True
     # Issue #43 / `2026-09-15-3tier-tool-governance`: operator-overridable
     # tool-spec directory scanned alongside the packaged prompts at boot.
     # `PromptRegistry.from_settings` reads this field; `None` (or a
@@ -404,16 +395,15 @@ class Settings(BaseSettings):
 def hitl_kill_switch_active() -> bool:
     """Return True when the operator has disabled HITL via the kill switch.
 
-    The HITL approval-token verifier at ``nora.hitl.tokens`` honours an
-    operational backout escape hatch: setting the
-    ``NORA_HITL_TOKEN_TTL_SECONDS`` environment variable to ``0``
-    disables HITL acceptance even for well-formed, unexpired tokens.
+    Setting the ``NORA_HITL_TOKEN_TTL_SECONDS`` environment variable to
+    ``0`` stops every approval: no dialog is shown and no reference is
+    created or accepted.
 
     The kill switch lives here (and reads the process environment
     directly) so the operator can rotate the gate without going
     through :class:`Settings` — the design contract is that the kill
     switch MUST work even when ``Settings`` is locked or the process
-    is reading from a pinned config. :mod:`nora.hitl.tokens` is
+    is reading from a pinned config. This helper is
     therefore exempt from the repo-wide ``no direct ``os.environ``
     outside the allow-list`` rule (see
     ``tests/test_config.py::test_no_os_environ_in_src_nora``); the

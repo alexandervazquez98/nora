@@ -162,8 +162,7 @@ def test_verify_checks_known_tool_names_and_prompt_names(
     radio surface shipped via PRs #27-#29 of the
     ``2026-09-13-pmp450i-production-surface`` cluster plus the original
     5 (3 lifecycle/intervention + 2 radio metrics) and the 5th writer
-    tool ``save_intervention_record`` shipped via PR #25, plus the
-    WU-4 / PR #44 admin tool ``hitl_mint_token``.
+    tool ``save_intervention_record`` shipped via PR #25.
     """
     tools = (
         # Original 5 (PRs #26 + #25): radio metrics + intervention lifecycle + writer.
@@ -181,8 +180,6 @@ def test_verify_checks_known_tool_names_and_prompt_names(
         # Slice 4 (PR #29): spectrum sweep + RF migration.
         "snmp_run_spectrum_analysis",
         "snmp_migrate_radio_frequency",
-        # WU-4 / PR #44 follow-up plan: admin HITL token issuance.
-        "hitl_mint_token",
     )
     prompts = ("netops_orchestrator", "snmp_pmp450i")
     for name in (*tools, *prompts):

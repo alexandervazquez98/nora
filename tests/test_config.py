@@ -27,9 +27,9 @@ PRIVATE_IPV4 = re.compile(
 
 
 def test_settings_has_eight_user_fields() -> None:
-    """After the thin split, `Settings.model_fields` has exactly 34 entries.
+    """After the thin split, `Settings.model_fields` has exactly 33 entries.
 
-    Thirty-three user-settable fields plus the computed `loaded_from` = 34 total.
+    Thirty-two user-settable fields plus the computed `loaded_from` = 33 total.
     (Reconcile of main @ 4c6399a + ICMP PR1 @ 8b4dd3d + ICMP PR2 @ 57764f1:
     23 from main + 6 from PR1 + 1 from PR2 = 30 user + loaded_from.)
     The nine former LLM/journal fields MUST be gone.
@@ -41,10 +41,6 @@ def test_settings_has_eight_user_fields() -> None:
 
     Issue #43 (`2026-09-15-3tier-tool-governance`) extends the set with
     two more: ``nora_hitl_signing_key``, ``nora_tool_specs_dir``.
-
-    WU-4 / PR #44 follow-up extends the set with one more:
-    ``nora_hitl_admin_enabled`` (gate for the `hitl_mint_token` MCP admin
-    tool, default True per user decision 2026-09-17).
 
     WU-A (feat/multi-community-band-reboot) extends the set with one more:
     ``nora_preflight_community_validation`` (pre-flight community
@@ -81,8 +77,8 @@ def test_settings_has_eight_user_fields() -> None:
     from nora.config import Settings
 
     fields = Settings.model_fields
-    assert len(fields) == 34, (
-        f"Expected 34 model fields (33 user + loaded_from); got {len(fields)}: {sorted(fields)}"
+    assert len(fields) == 33, (
+        f"Expected 33 model fields (32 user + loaded_from); got {len(fields)}: {sorted(fields)}"
     )
 
     forbidden = {
