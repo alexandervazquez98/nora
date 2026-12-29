@@ -39,8 +39,8 @@ scripts:
 
 - `nora-mcp` — canonical entry point (use this).
 - `nora` — sub-command dispatcher. `nora` (no args) emits a `DeprecationWarning`
-  and boots MCP (back-compat alias). `nora mcp` boots MCP. `nora hitl mint …`
-  mints a signed HITL approval token.
+  and boots MCP (back-compat alias). `nora mcp` boots MCP. `nora hitl approve …`
+  approves one change that NORA proposed.
 
 Verify the install:
 

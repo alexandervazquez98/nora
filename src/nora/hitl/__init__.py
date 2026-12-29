@@ -1,21 +1,4 @@
-"""HITL seam — slice 4 (PR 4 commit 1).
+"""Approval of device changes by a person: chat dialog or terminal.
 
-Exposes the approval-token verifier so the migration tool
-(``snmp_migrate_radio_frequency``) can gate the SET frame on a
-verified :class:`HitlApprovalToken`. The full HITL ChangeRequest
-state machine lands in the Phase-3 cluster.
+``nora.hitl.gate`` is the entry point for the tools.
 """
-
-from nora.hitl.tokens import (
-    HitlApprovalToken,
-    consume_approval_token,
-    mint_token,
-    verify_approval_token,
-)
-
-__all__ = [
-    "HitlApprovalToken",
-    "consume_approval_token",
-    "mint_token",
-    "verify_approval_token",
-]

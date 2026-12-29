@@ -357,7 +357,7 @@ bypass the window check.
 |-----------|---------------|--------------|
 | Tier 0    | No special clearance. Direct execution. | Standard typed errors. |
 | Tier 1    | `operator_confirmed: bool = False` (the default). | `Tier1ClearanceRequired` raised BEFORE any wire frame when False / absent. |
-| Tier 2    | The person approves in a chat dialog, or `approval_token` carries an HMAC-SHA256-signed `HitlApprovalToken`. | `AutonomousMutationRejected` raised with literal message `autonomous device mutation rejected: HITL approval token required`. |
+| Tier 2    | A person approves in a chat dialog or with `nora hitl approve`. | `AutonomousMutationRejected` raised BEFORE any SET frame; the message says why. |
 
 ## Spectrum sweep — post-sweep HTTP fetch ladder (issue #70 / WU-2)
 
@@ -429,7 +429,7 @@ tool boundary applies the project-wide `Sanitizer` before serialisation.
 ## HITL signing-key management (`NORA_HITL_SIGNING_KEY`)
 
 `Settings.nora_hitl_signing_key: SecretStr` is the HMAC-SHA256 signing key
-for HITL approval tokens (`nora hitl mint`). Mirrors the catalog signing
+for the approvals given with `nora hitl approve`. Mirrors the catalog signing
 key management above (same `SecretStr` storage, same generation script).
 
 **Rotation is DEFERRED to Phase-3 (issue #43 out-of-scope note).** Until
@@ -439,10 +439,9 @@ Phase-3 lands, rotation is operator-managed:
 2. Update `/etc/nora/nora.env` (or your secret manager) with the new value.
 3. Restart NORA: `sudo systemctl restart nora-mcp`.
 
-Restarting invalidates every in-flight token because the new HMAC key
-will not match the signature previously produced. This is acceptable
-for Phase-2 because operator sessions are typically short and a token
-re-mint takes one CLI invocation (`nora hitl mint`). Phase-3 will
+Changing the key cancels every pending approval reference, because its
+signature no longer matches. The operator asks for the change again.
+Phase-3 will
 introduce a multi-key rotation story that supports overlapping validity
 windows.
 
@@ -454,25 +453,25 @@ Models tend to guess them when the operator gave no community. If your
 radios really use one, set `NORA_ALLOW_DEFAULT_COMMUNITIES=true` and
 restart NORA. Devices listed in `data/devices.yaml` are not affected.
 
-### Hard-break legacy stub tokens
+### Turn off every approval
 
-The previous stub token format (`stub-<operator-id>-<unix>` JSON, no
-`signature` field) is **invalidated at deploy time**. There is no
-dual-verify window — every stub token raises
-`AutonomousMutationRejected` with the literal message
-`autonomous device mutation rejected: HITL approval token required`.
+Set `NORA_HITL_TOKEN_TTL_SECONDS=0` and restart NORA. It then shows no
+dialog, creates no reference and accepts none, so no migration or reboot
+can run.
 
-The previous kill switch (`NORA_HITL_TOKEN_TTL_SECONDS=0`) remains
-effective as an operational backout: setting the env var to `0`
-rejects every token (legitimate or stub) at `verify_approval_token`
-time. Set it in the environment of the NORA process, for example through
-the systemd `EnvironmentFile`. A value that is only in a local `.env`
-file stops token creation, but tokens that already exist are still
-accepted.
+### Approval tokens were removed
+
+NORA no longer accepts the JSON tokens from `nora hitl mint`, and the
+`hitl_mint_token` tool no longer exists: only a person can approve a
+change. After upgrading:
+
+- Set up the dialogs below, or approve with `nora hitl approve`.
+- Tokens that already exist stop working.
+- `NORA_HITL_ADMIN_ENABLED` has no effect; delete it from your settings.
 
 ### Approval dialogs in Open WebUI
 
-When a migration or reboot arrives without a token, NORA opens a dialog
+When a migration or reboot arrives, NORA opens a dialog
 in the chat with the radio and the change. The answer goes straight to
 NORA, and the intervention record names the person who approved.
 
@@ -534,51 +533,6 @@ The server and the command must share `NORA_APPROVALS_PATH` (default
 `NORA_HITL_SIGNING_KEY`. Run the command as the same system user as NORA:
 the file is readable only by its owner.
 
-### Single-use tokens
-
-Each token authorises one migration or one reboot. NORA spends it right
-before the first change to the radio, and rejects it afterwards with
-`HITL approval token already used`. A request rejected before that point
-keeps its token.
-
-Spent tokens are remembered in memory only. After a restart, a spent
-token is accepted again until it expires (15 minutes by default). To rule
-that out, rotate `NORA_HITL_SIGNING_KEY` when you restart. For the same
-reason, do not share one key between NORA instances: each would accept
-the same token.
-
-### Allow or block token creation from chat
-
-By default, the model can create approval tokens with the
-`hitl_mint_token` tool, so operators without terminal access can work
-from chat. NORA cannot check that a person approved the action.
-
-To require a token created by a person, set
-`NORA_HITL_ADMIN_ENABLED=false` and restart NORA. The tool stays visible
-but refuses every call; `nora hitl mint` keeps working.
-
-Tokens created from chat before the restart stay valid until they
-expire. To cancel them, also change `NORA_HITL_SIGNING_KEY`; this
-cancels every token signed with the old key, including those created
-with `nora hitl mint`.
-
-Tokens created from chat last `NORA_HITL_TOKEN_TTL_SECONDS` (900
-seconds by default) at most; NORA shortens longer requests. The CLI has
-no maximum.
-
-### `nora hitl mint` — operator-facing CLI
-
-```bash
-NORA_HITL_SIGNING_KEY=<key> nora hitl mint --operator-id alice --ttl-seconds 900
-# {"token": "hitl-alice-...", "operator_id": "alice", "issued_at": "...",
-#  "expires_at": "...", "signature": "<hmac_sha256_hex>"}
-```
-
-The signed token is printed as a single JSON line on stdout. Pipe it
-into the migration tool's `approval_token` parameter, or store it in a
-secret manager for programmatic use. Exit code 0 on success; 2 on
-missing `--operator-id` or empty `NORA_HITL_SIGNING_KEY`.
-
 ## 3-tier tool governance taxonomy (issue #43)
 
 Every NORA MCP tool is classified into one of three Service-Impact
@@ -592,7 +546,7 @@ tier and the clearance / HITL protocol for each.
 |------|----------|--------|-------|
 | 0 | Passive Telemetry (Read-Only) | Direct execution | 8 tools (AP summary, SM table, radio metrics, frame util, SM diagnostics, intervention history search, device lifecycle, sector correlation) + 4 ICMP stability probe tools (`icmp_run_sector_stability_probe`, `icmp_get_sector_stability_progress`, `icmp_cancel_sector_stability_probe`, `icmp_list_probe_runs`) |
 | 1 | Potentially Disruptive / Active Telemetry | Pause & Clearance Gate (`operator_confirmed=True`) | 1 tool (`snmp_run_spectrum_analysis`) |
-| 2 | Service-Affecting Mutations (Write / Config) | Strict HITL Gate (`approval_token` + HMAC verification + make-before-break) | 4 tools (`snmp_migrate_radio_frequency`, `snmp_reboot_radio`, `save_intervention_record`, `hitl_mint_token`). Only the migration and the reboot check `approval_token` |
+| 2 | Service-Affecting Mutations (Write / Config) | Strict HITL Gate (a person's approval + make-before-break) | 3 tools (`snmp_migrate_radio_frequency`, `snmp_reboot_radio`, `save_intervention_record`). Only the migration and the reboot need the approval |
 
 The boot sequence loads both the packaged prompts directory
 (`src/nora/prompts/`) AND the tool-spec directory

@@ -36,8 +36,6 @@ def test_server_exposes_exactly_fifteen_tools() -> None:
     + 1 writer (`save_intervention_record`)
     + 1 ad-hoc registration (`register_device`, issue #42 / change
     `2026-09-15-register-device-mcp`)
-    + 1 admin HITL token issuance (`hitl_mint_token`, WU-4 / PR #44
-    follow-up plan)
     + 1 meta-tool bridge (`nora_get_tool_spec`, PR #73 follow-up —
     `prompt-registry` *Tool-Bridged Spec Lookup* requirement).
 
@@ -69,7 +67,6 @@ def test_server_exposes_exactly_fifteen_tools() -> None:
         "correlate_sector_interference",
         "save_intervention_record",
         "register_device",
-        "hitl_mint_token",
         "nora_get_tool_spec",
         # Issue #61 / PR1 WU-1.5 — ICMP stability probe (Tier 0).
         "icmp_run_sector_stability_probe",
@@ -108,10 +105,7 @@ def test_server_exposes_exactly_fifteen_tools_alias_for_fourteen_legacy() -> Non
     assert "register_device" in names, (
         f"register_device must be registered on the FastMCP instance; got {sorted(names)}"
     )
-    assert "hitl_mint_token" in names, (
-        f"hitl_mint_token must be registered on the FastMCP instance (WU-4 / PR #44); "
-        f"got {sorted(names)}"
-    )
+    assert "hitl_mint_token" not in names, "a chat model must not create approvals"
 
 
 def test_thin_middleware_emits_one_log_line_per_call(caplog: pytest.LogCaptureFixture) -> None:
@@ -454,7 +448,7 @@ def test_mcp_instance_exposes_all_thirteen_tools() -> None:  # noqa: F811 — al
 
     Post-thin-split + writer + slice 2 + slice 3 + slice 4 (spectrum
     + HITL-gated migration) + `register_device` (issue #42) +
-    `hitl_mint_token` (WU-4 / PR #44) + `nora_get_tool_spec` (PR #73
+    `nora_get_tool_spec` (PR #73
     follow-up meta-tool): exactly 15 tools. This alias test exists so
     any accidentally re-added legacy tool fails the test loudly.
     """
@@ -481,7 +475,6 @@ def test_mcp_instance_exposes_all_thirteen_tools() -> None:  # noqa: F811 — al
         "correlate_sector_interference",
         "save_intervention_record",
         "register_device",
-        "hitl_mint_token",
         "nora_get_tool_spec",
         # Issue #61 / PR1 WU-1.5 — ICMP stability probe (Tier 0).
         "icmp_run_sector_stability_probe",

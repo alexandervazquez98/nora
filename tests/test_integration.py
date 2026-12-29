@@ -218,9 +218,8 @@ def test_subprocess_responds_to_tools_list_with_fifteen_tools(
     is irrelevant to the assertion (tool surface); stdio behaviour
     is still covered by the `_boot_server` tests below.
 
-    WU-4 / PR #44 follow-up plan added ``hitl_mint_token``; the
-    PR #73 follow-up added ``nora_get_tool_spec``. The expected set
-    is therefore 15 tools post-merge.
+    The PR #73 follow-up added ``nora_get_tool_spec``. The expected set
+    is listed below.
     """
     init_reply = mcp_http_client.initialize()
     assert init_reply.get("id") == 1, f"initialize must echo id=1; got: {init_reply!r}"
@@ -228,7 +227,7 @@ def test_subprocess_responds_to_tools_list_with_fifteen_tools(
     parsed_reply = mcp_http_client.tools_list()
 
     # The reply's `result.tools` array MUST list exactly the 18 thin tools
-    # (13 pre-PR-#73 + ``hitl_mint_token`` from WU-4 / PR #44 +
+    # (13 pre-PR-#73 +
     # ``nora_get_tool_spec`` from PR #73 follow-up +
     # 3 ICMP stability probe tools from issue #61 / PR1).
     tools = parsed_reply["result"].get("tools", [])
@@ -247,7 +246,6 @@ def test_subprocess_responds_to_tools_list_with_fifteen_tools(
         "correlate_sector_interference",
         "save_intervention_record",
         "register_device",
-        "hitl_mint_token",
         "nora_get_tool_spec",
         # Issue #61 / PR1 WU-1.5 — ICMP stability probe (Tier 0).
         "icmp_run_sector_stability_probe",
@@ -400,9 +398,8 @@ def test_boot_with_register_device_round_trip(mcp_stdio_server) -> None:
     subprocess per call. The handshake (initialize + initialized +
     tools/list) is identical; only the boot mechanism changed.
 
-    WU-4 / PR #44 follow-up plan added ``hitl_mint_token``; the
-    PR #73 follow-up added ``nora_get_tool_spec``. The expected set
-    is therefore 15 tools post-merge.
+    The PR #73 follow-up added ``nora_get_tool_spec``. The expected set
+    is listed below.
     """
     client = McpStdioClient(mcp_stdio_server)
 

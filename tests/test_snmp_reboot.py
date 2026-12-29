@@ -31,7 +31,6 @@ IPs, hostnames, serials, or credentials.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +40,7 @@ import yaml
 from nora.config import Settings
 from nora.drivers.inventory import Inventory
 from nora.drivers.oid_catalog import OidCatalog, OidCatalogRegistry
+from tests.approvals import approve, refuse
 
 # ---------------------------------------------------------------------------
 # Helpers — inventory + catalog + fake client.
@@ -197,20 +197,6 @@ def _build_driver(
     return driver
 
 
-def _mint_valid_token(operator_id: str = "tester") -> str:
-    """Mint a stub approval token + JSON-encode it for the verifier."""
-    from pydantic import SecretStr
-
-    from nora.hitl.tokens import mint_token
-
-    token_obj = mint_token(
-        operator_id,
-        ttl_seconds=900,
-        signing_key=SecretStr("test-snmp-reboot-hmac-key"),
-    )
-    return json.dumps(token_obj.model_dump(mode="json"))
-
-
 def _settings_with_signing_key() -> Settings:
     from pydantic import SecretStr
 
@@ -222,18 +208,14 @@ def _settings_with_signing_key() -> Settings:
 
 
 # ---------------------------------------------------------------------------
-# Named test #1 — reboot_requires_hitl_approval_token
+# Named test #1 — reboot_requires_an_approval
 # ---------------------------------------------------------------------------
 
 
-def test_reboot_requires_hitl_approval_token(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``fetch_reboot`` raises ``AutonomousMutationRejected`` on missing/invalid tokens."""
+def test_reboot_requires_an_approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a person's approval no SNMP SET frame is emitted."""
     from nora.drivers.exceptions import AutonomousMutationRejected
     from nora.drivers.snmp_pmp450i import reboot as reboot_mod
-
-    expected = "autonomous device mutation rejected: HITL approval token required"
 
     inv = _build_inventory(tmp_path)
     registry = _build_catalog(firmware="15.2.1")
@@ -247,40 +229,17 @@ def test_reboot_requires_hitl_approval_token(
 
     monkeypatch.setattr(reboot_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    # Path 1: missing token (None).
-    with pytest.raises(AutonomousMutationRejected) as exc_info:
+    with pytest.raises(AutonomousMutationRejected, match="not approved"):
         reboot_mod.fetch_reboot(
             driver=driver,
             device_id="ap-7400-01",
-            approval_token=None,
+            request_approval=refuse,
             settings=settings,
         )
-    assert str(exc_info.value) == expected
-
-    # Path 2: invalid token (empty string).
-    with pytest.raises(AutonomousMutationRejected) as exc_info:
-        reboot_mod.fetch_reboot(
-            driver=driver,
-            device_id="ap-7400-01",
-            approval_token="",
-            settings=settings,
-        )
-    assert str(exc_info.value) == expected
-
-    # Path 3: invalid token (non-JSON garbage).
-    with pytest.raises(AutonomousMutationRejected) as exc_info:
-        reboot_mod.fetch_reboot(
-            driver=driver,
-            device_id="ap-7400-01",
-            approval_token="expired-or-bogus",
-            settings=settings,
-        )
-    assert str(exc_info.value) == expected
 
     # Zero SET frames emitted.
     assert canned._set_calls == [], (
-        f"reboot MUST NOT emit SET frames when the approval token is rejected; "
-        f"got {canned._set_calls!r}"
+        f"reboot MUST NOT emit SET frames without an approval; got {canned._set_calls!r}"
     )
 
 
@@ -307,11 +266,10 @@ def test_reboot_skips_when_firmware_says_not_required(
 
     monkeypatch.setattr(reboot_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    valid_token = _mint_valid_token()
     result = reboot_mod.fetch_reboot(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         settings=settings,
     )
 
@@ -346,11 +304,10 @@ def test_reboot_real_set_emits_one_set_frame(
 
     monkeypatch.setattr(reboot_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    valid_token = _mint_valid_token()
     result = reboot_mod.fetch_reboot(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         settings=settings,
     )
 
@@ -397,19 +354,18 @@ def test_reboot_dry_run_when_client_lacks_apply_oid(
 
     monkeypatch.setattr(reboot_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    valid_token = _mint_valid_token()
+    spent: list[Any] = []
+    monkeypatch.setattr(reboot_mod, "spend_approval", spent.append)
     result = reboot_mod.fetch_reboot(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         settings=settings,
     )
 
     assert result["rebooted"] is True
-    # A dry run changes nothing, so the approval is still valid.
-    from nora.hitl.tokens import verify_approval_token
-
-    verify_approval_token(valid_token, signing_key=settings.nora_hitl_signing_key)
+    # A dry run changes nothing, so the approval is not used.
+    assert spent == []
     assert result["dry_run"] is True
     # Pydantic serialises tuples as lists via ``model_dump(mode="json")``.
     assert result["would_set"] == [["1.3.6.1.4.1.161.19.3.3.3.2.0", 2]], (
@@ -438,11 +394,10 @@ def test_reboot_fail_closed_when_vote_unreadable(
 
     monkeypatch.setattr(reboot_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    valid_token = _mint_valid_token()
     result = reboot_mod.fetch_reboot(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         settings=settings,
     )
 
@@ -482,12 +437,11 @@ def test_reboot_missing_oid_raises_lookup_error(
 
     monkeypatch.setattr(reboot_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
 
-    valid_token = _mint_valid_token()
     with pytest.raises(LookupError) as exc_info:
         reboot_mod.fetch_reboot(
             driver=driver,
             device_id="ap-7400-01",
-            approval_token=valid_token,
+            request_approval=approve,
             settings=settings,
         )
     # Either OID name could trigger the LookupError depending on the
@@ -540,11 +494,10 @@ def test_reboot_emits_post_reboot_intervention_record(
 
     monkeypatch.setattr(reboot_mod, "save_intervention_record", spy_save)
 
-    valid_token = _mint_valid_token()
     reboot_mod.fetch_reboot(
         driver=driver,
         device_id=device_id,
-        approval_token=valid_token,
+        request_approval=approve,
         settings=settings,
     )
 
@@ -601,11 +554,10 @@ def test_fetch_reboot_intervention_record_payload_validates_against_model(
 
     monkeypatch.setattr(reboot_mod, "save_intervention_record", fake_save)
 
-    valid_token = _mint_valid_token()
     reboot_mod.fetch_reboot(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=valid_token,
+        request_approval=approve,
         settings=settings,
     )
 
@@ -655,7 +607,7 @@ def test_reboot_reports_whether_the_record_was_saved(
     result = reboot_mod.fetch_reboot(
         driver=driver,
         device_id="ap-7400-01",
-        approval_token=_mint_valid_token(),
+        request_approval=approve,
         settings=settings,
     )
     assert result["rebooted"] is bool(vote)
@@ -663,55 +615,25 @@ def test_reboot_reports_whether_the_record_was_saved(
     assert result["record_id"] == record_id
 
 
-def test_reboot_spends_the_token_only_when_it_reboots(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("vote", [0, 1])
+def test_reboot_uses_the_approval_only_when_it_reboots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vote: int
 ) -> None:
-    from nora.drivers.exceptions import AutonomousMutationRejected
     from nora.drivers.snmp_pmp450i import reboot as reboot_mod
 
     monkeypatch.setattr(reboot_mod, "save_intervention_record", lambda *a, **kw: {"status": "OK"})
+    spent: list[Any] = []
+    monkeypatch.setattr(reboot_mod, "spend_approval", spent.append)
     settings = _settings_with_signing_key()
-    token = _mint_valid_token()
-
-    def reboot(vote: int) -> tuple[dict[str, Any], _FakeSnmpClient]:
-        radio = _FakeSnmpClient(values={"1.3.6.1.4.1.161.19.3.3.3.4.0": vote})
-        driver = _build_driver(
-            inventory=_build_inventory(tmp_path),
-            registry=_build_catalog(firmware="15.2.1"),
-            canned=radio,
-            settings=settings,
-        )
-        result = reboot_mod.fetch_reboot(
-            driver=driver, device_id="ap-7400-01", approval_token=token, settings=settings
-        )
-        return result, radio
-
-    assert reboot(0)[0]["rebooted"] is False  # firmware says no: the approval is kept
-    result, radio = reboot(1)
-    assert result["rebooted"] is True
-    assert len(radio._set_calls) == 1
-    with pytest.raises(AutonomousMutationRejected, match="already used"):
-        reboot(1)
-
-
-def test_reboot_rejects_a_token_already_spent_elsewhere(tmp_path: Path) -> None:
-    """The approval of a migration cannot also authorise the reboot."""
-    from nora.drivers.exceptions import AutonomousMutationRejected
-    from nora.drivers.snmp_pmp450i import reboot as reboot_mod
-    from nora.hitl.tokens import consume_approval_token, verify_approval_token
-
-    settings = _settings_with_signing_key()
-    token = _mint_valid_token()
-    consume_approval_token(verify_approval_token(token, signing_key=settings.nora_hitl_signing_key))
-    radio = _FakeSnmpClient(values={"1.3.6.1.4.1.161.19.3.3.3.4.0": 1})
+    radio = _FakeSnmpClient(values={"1.3.6.1.4.1.161.19.3.3.3.4.0": vote})
     driver = _build_driver(
         inventory=_build_inventory(tmp_path),
         registry=_build_catalog(firmware="15.2.1"),
         canned=radio,
         settings=settings,
     )
-    with pytest.raises(AutonomousMutationRejected, match="already used"):
-        reboot_mod.fetch_reboot(
-            driver=driver, device_id="ap-7400-01", approval_token=token, settings=settings
-        )
-    assert radio._set_calls == []
+    result = reboot_mod.fetch_reboot(
+        driver=driver, device_id="ap-7400-01", request_approval=approve, settings=settings
+    )
+    assert result["rebooted"] is bool(vote)
+    assert len(spent) == len(radio._set_calls) == vote

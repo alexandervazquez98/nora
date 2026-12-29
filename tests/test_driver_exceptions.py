@@ -169,9 +169,9 @@ def test_autonomous_mutation_rejected_carries_hitl_token_message() -> None:
     before slice 4 wires its raise site.
     """
     exc = AutonomousMutationRejected(
-        "autonomous device mutation rejected: HITL approval token required"
+        "autonomous device mutation rejected: operator approval required"
     )
-    assert "HITL approval token required" in str(exc)
+    assert "operator approval required" in str(exc)
     assert isinstance(exc, DriverError)
 
 

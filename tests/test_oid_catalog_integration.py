@@ -617,7 +617,6 @@ def test_unified_tool_catalog_references_required_oids_per_tool(tmp_path: Path) 
         "correlate_sector_interference",
         "save_intervention_record",
         "register_device",
-        "hitl_mint_token",
         # Issue #61 / PR1 WU-1.5 — ICMP stability probe (Tier 0).
         "icmp_run_sector_stability_probe",
         "icmp_get_sector_stability_progress",

@@ -16,7 +16,6 @@ eighteen `@mcp.tool` registrations and two `@mcp.prompt` registrations:
 * `get_device_lifecycle_summary`          — read-only intervention memory.
 * `correlate_sector_interference`         — read-only intervention memory.
 * `save_intervention_record`              — writer (issue #12 / new sibling package).
-* `hitl_mint_token`                       — admin HITL token issuance (WU-4).
 * `icmp_run_sector_stability_probe`        — ICMP sector stability (issue #61, PR1 WU-1.5).
 * `icmp_get_sector_stability_progress`     — ICMP progress poll (issue #61, PR1 WU-1.5).
 * `icmp_cancel_sector_stability_probe`     — ICMP cancel (issue #61, PR1 WU-1.5).
@@ -84,10 +83,9 @@ _SERVER_INSTRUCTIONS = (
     "outages. The `save_intervention_record` tool writes one record under the "
     "configured interventions directory (atomic `tmp + fsync + os.replace`; "
     "sanitised on disk; no HITL gate — record-keeping blast-radius is recoverable "
-    "by deleting the file). The `snmp_migrate_radio_frequency` tool mutates "
-    "device state and requires an HITL approval token; missing or invalid tokens "
-    "raise `AutonomousMutationRejected` (autonomous device mutation rejected: "
-    "HITL approval token required). Adhere strictly to Zero-Leakage: never echo "
+    "by deleting the file). `snmp_migrate_radio_frequency` and `snmp_reboot_radio` "
+    "change the radio only after a person approves; NORA asks for that approval "
+    "itself, and you cannot give it. Adhere strictly to Zero-Leakage: never echo "
     "raw credentials, private IPs, or MAC addresses."
 )
 
@@ -417,12 +415,9 @@ def snmp_run_spectrum_analysis(
 # `2026-09-13-pmp450i-production-surface`).
 #
 # Delegates to ``nora.drivers.snmp_pmp450i.migrate.fetch_migrate``
-# which calls ``nora.hitl.tokens.verify_approval_token`` BEFORE any
-# SNMP SET frame is emitted. Missing or invalid tokens raise
-# :class:`AutonomousMutationRejected` with the literal
-# "autonomous device mutation rejected: HITL approval token
-# required" message (the contract seam pinned by
-# ``tests/test_hitl_tokens.py``).
+# which asks for a person's approval (``nora.hitl.gate``) BEFORE any
+# SNMP SET frame is emitted. Without it,
+# :class:`AutonomousMutationRejected` says why.
 # ---------------------------------------------------------------------------
 
 
@@ -430,14 +425,13 @@ def snmp_run_spectrum_analysis(
 def snmp_migrate_radio_frequency(
     device_id: str,
     target_frequency_mhz: float,
-    approval_token: str | None = None,
     sm_communities: dict[str, str] | None = None,
     approval_reference: str | None = None,
 ) -> dict[str, Any]:
     """Migrate a PMP 450i AP to ``target_frequency_mhz`` (HITL-gated).
 
-    Leave ``approval_token`` and ``approval_reference`` out: NORA then asks
-    the signed-in person in a dialog that shows the radio and the change.
+    Leave ``approval_reference`` out: NORA then asks the signed-in person
+    in a dialog that shows the radio and the change.
     If it cannot ask, the error gives a reference. Pass it as
     ``approval_reference`` once the operator says they approved it.
 
@@ -454,7 +448,7 @@ def snmp_migrate_radio_frequency(
     "Approval Token Contract", "Rollback Watchdog With Timeout",
     "Make-Before-Break Order + PRE_EXISTING_OFFLINE Exclusion", and
     "Intervention Record Emission On Migration Completion": the
-    tool requires an HITL approval token, follows make-before-break
+    tool requires a person's approval, follows make-before-break
     (ONLINE_ACTIVE → ACTIVE_DEGRADED → AP carrier), and emits one
     ``POST_MIGRATION_VERIFIED`` (success) or ``SAFETY_ABORT``
     (rollback) intervention record per completion. The ``stage``
@@ -478,15 +472,13 @@ def snmp_migrate_radio_frequency(
     only the source label.
     """
     from nora.drivers.snmp_pmp450i.migrate import fetch_migrate
-    from nora.hitl.gate import reject_two_approvals, request_approval
+    from nora.hitl.gate import request_approval
 
-    reject_two_approvals(approval_token, approval_reference)
     driver = get_driver()
     settings = get_runtime_state()
     result = fetch_migrate(
         driver=driver,
         device_id=device_id,
-        approval_token=approval_token,
         target_frequency_mhz=target_frequency_mhz,
         settings=settings,
         sm_communities=sm_communities,
@@ -676,89 +668,11 @@ def register_device(host: str, community: str, validate: bool = True) -> dict[st
 
 
 # ---------------------------------------------------------------------------
-# HITL admin token issuance — WU-4 / PR #44 follow-up plan.
-#
-# Mirrors the `nora hitl mint --operator-id … --ttl-seconds …` CLI without
-# requiring shell access on the backend host; NOC operators without
-# terminal access can mint verification tokens from chat.
-#
-# Wired through `Settings.nora_hitl_signing_key` (lazy fail-closed — a
-# missing / empty key raises `AutonomousMutationRejected` to the MCP
-# caller). The wire response is `HitlApprovalToken.model_dump(mode="json")`
-# — a dict carrying `token`, `operator_id`, `issued_at`, `expires_at`,
-# `signature`. Default ON (`Settings.nora_hitl_admin_enabled = True`);
-# deploys that want CLI-only minting set
-# `NORA_HITL_ADMIN_ENABLED=false`.
-#
-# Imports are scoped to the tool body so the cold-import cost stays
-# zero when no caller invokes `hitl_mint_token` (same idiom as
-# `snmp_migrate_radio_frequency`).
-# ---------------------------------------------------------------------------
-
-
-@mcp.tool
-def hitl_mint_token(
-    operator_id: str,
-    ttl_seconds: int | None = None,
-) -> dict[str, Any]:
-    """Mint a HMAC-signed HITL approval token (WU-4 / PR #44).
-
-    Same semantics as the `nora hitl mint --operator-id … --ttl-seconds …`
-    CLI: a typed token is produced via `nora.hitl.tokens.mint_token`
-    using the boot-time `Settings.nora_hitl_signing_key`. The wire
-    response is `mint_token(...).model_dump(mode="json")` — a dict
-    carrying `token`, `operator_id`, `issued_at`, `expires_at`,
-    `signature`.
-
-    Default ON (`Settings.nora_hitl_admin_enabled = True`); deploys
-    that want CLI-only minting set `NORA_HITL_ADMIN_ENABLED=false`.
-
-    `ttl_seconds` defaults to `NORA_HITL_TOKEN_TTL_SECONDS` (900), which
-    is also the maximum: a longer request is shortened to it.
-
-    Raises:
-        ValueError: `ttl_seconds` is zero or negative.
-        AutonomousMutationRejected: the tool is disabled, approval tokens
-            are turned off (`NORA_HITL_TOKEN_TTL_SECONDS=0`), or
-            `nora_hitl_signing_key` is missing or empty. For the key,
-            the literal message is the contract seam (mirrors
-            `verify_approval_token`).
-    """
-    from nora.drivers.exceptions import AutonomousMutationRejected
-    from nora.hitl.tokens import mint_token
-
-    settings = get_runtime_state()
-    if not settings.nora_hitl_admin_enabled:
-        raise AutonomousMutationRejected(
-            "hitl_mint_token is disabled on this server; no token was created. "
-            "Ask the operator for a token created with `nora hitl mint`."
-        )
-    max_ttl = settings.nora_hitl_token_ttl_seconds
-    if max_ttl <= 0:
-        raise AutonomousMutationRejected(
-            "Approval tokens are turned off on this server; no token was created. "
-            "Report it to the operator."
-        )
-    if ttl_seconds is not None and ttl_seconds <= 0:
-        raise ValueError("ttl_seconds must be greater than 0; no token was created.")
-    signing_key = settings.nora_hitl_signing_key
-    effective_ttl = max_ttl if ttl_seconds is None else min(ttl_seconds, max_ttl)
-    token = mint_token(
-        operator_id,
-        ttl_seconds=effective_ttl,
-        signing_key=signing_key,
-    )
-    return token.model_dump(mode="json")
-
-
-# ---------------------------------------------------------------------------
 # PMP 450i HITL-gated reboot tool — WU-C (feat/multi-community-band-reboot).
 #
 # Delegates to ``nora.drivers.snmp_pmp450i.reboot.fetch_reboot`` which
-# calls ``nora.hitl.tokens.verify_approval_token`` BEFORE any SNMP SET
-# frame. Missing or invalid tokens raise
-# :class:`AutonomousMutationRejected` with the literal "autonomous
-# device mutation rejected: HITL approval token required" message.
+# asks for a person's approval (``nora.hitl.gate``) BEFORE any SNMP SET
+# frame. Without it, :class:`AutonomousMutationRejected` says why.
 #
 # The reboot reads the radio's ``rebootIfRequired`` OID
 # (catalog v2 — see commit ``f85f2ae``). When the firmware votes
@@ -767,24 +681,21 @@ def hitl_mint_token(
 # over the table-driven band-crossing detector.
 #
 # Per ``feat/multi-community-band-reboot`` decision "Tier-2 invariant:
-# snmp_reboot_radio is independently HITL-gated": the orchestrator
-# must mint a SECOND ``nora hitl mint`` token after a successful
-# ``snmp_migrate_radio_frequency`` whenever ``MigrationResult.band_crossing``
-# is True. Two HITL tokens in that flow (migration + reboot) — the
-# cost is justified because reboot is independently disruptive.
+# snmp_reboot_radio is independently HITL-gated": the reboot after a
+# ``snmp_migrate_radio_frequency`` with ``MigrationResult.band_crossing``
+# needs its own approval, because reboot is independently disruptive.
 # ---------------------------------------------------------------------------
 
 
 @mcp.tool
 def snmp_reboot_radio(
     device_id: str,
-    approval_token: str | None = None,
     approval_reference: str | None = None,
 ) -> dict[str, Any]:
     """Reboot a PMP 450i radio under explicit operator confirmation (WU-C).
 
-    Leave ``approval_token`` and ``approval_reference`` out: NORA then asks
-    the signed-in person in a dialog that shows the radio and the change.
+    Leave ``approval_reference`` out: NORA then asks the signed-in person
+    in a dialog that shows the radio and the change.
     If it cannot ask, the error gives a reference. Pass it as
     ``approval_reference`` once the operator says they approved it.
 
@@ -816,19 +727,15 @@ def snmp_reboot_radio(
     instead of raising ``AttributeError``. Write mutations stay
     out of scope.
 
-    Per WU-A (`snmp_migrate_radio_frequency` pre-flight): the
-    orchestrator MUST mint a fresh HITL token for this tool after
-    every successful migration that returned
-    ``band_crossing=True``. Each token authorises one mutation, so the
-    migration token is rejected here.
+    An approval covers one change: the reboot after a migration that
+    returned ``band_crossing=True`` needs its own.
 
     Returns:
         A dict matching the :class:`RebootResult` schema.
 
     Raises:
-        AutonomousMutationRejected: missing or invalid HITL
-            approval token. The literal message is the contract
-            seam.
+        AutonomousMutationRejected: nobody approved the reboot. The
+            message says why.
         DeviceNotFoundError: unknown ``device_id``.
         CatalogNotFoundError: no catalog for the device's
             ``(vendor, model, firmware)`` triple.
@@ -838,15 +745,13 @@ def snmp_reboot_radio(
             loudly).
     """
     from nora.drivers.snmp_pmp450i.reboot import fetch_reboot
-    from nora.hitl.gate import reject_two_approvals, request_approval
+    from nora.hitl.gate import request_approval
 
-    reject_two_approvals(approval_token, approval_reference)
     driver = get_driver()
     settings = get_runtime_state()
     result = fetch_reboot(
         driver=driver,
         device_id=device_id,
-        approval_token=approval_token,
         settings=settings,
         request_approval=lambda request: request_approval(request, settings, approval_reference),
     )
@@ -1145,7 +1050,6 @@ _EXPOSED_PROMPTS: tuple[str, ...] = (
     "icmp_get_sector_stability_progress",  # Issue #61 / PR1 — ICMP progress poll.
     "icmp_cancel_sector_stability_probe",  # Issue #61 / PR1 — ICMP cancel.
     "register_device",
-    "hitl_mint_token",
 )
 
 
@@ -1236,12 +1140,6 @@ def _save_intervention_record_spec() -> str:
 def _search_intervention_history_spec() -> str:
     """Tool spec for search_intervention_history (Tier 1)."""
     return get_prompt_registry().render("search_intervention_history")
-
-
-@mcp.prompt(name="hitl_mint_token")
-def _hitl_mint_token_spec() -> str:
-    """Tool spec for hitl_mint_token (Tier 2)."""
-    return get_prompt_registry().render("hitl_mint_token")
 
 
 @mcp.prompt(name="register_device")
@@ -1420,12 +1318,6 @@ _ALLOWED_UNCATALOGUED_TOOLS: frozenset[str] = frozenset(
         "get_device_lifecycle_summary",
         "correlate_sector_interference",
         "save_intervention_record",
-        # WU-4 / PR #44 follow-up plan: the HITL admin tool is NOT an
-        # SNMP-backed operator (no OID catalog will ever cover it —
-        # it consumes `Settings.nora_hitl_signing_key`, not the
-        # PMP 450i OID catalog). Allow-list entry keeps the
-        # boot-time tool-registration guard green.
-        "hitl_mint_token",
         # PR #73 review follow-up — meta-tool: spec lookup bridge.
         # The `nora_get_tool_spec` tool exposes the in-memory
         # `PromptRegistry` over MCP; it has no OID catalog envelope
@@ -1554,17 +1446,15 @@ _EXPECTED_TOOL_TIERS: dict[str, int] = {
     "correlate_sector_interference": 0,
     # Tier 1 — Potentially Disruptive (1)
     "snmp_run_spectrum_analysis": 1,
-    # Tier 2 — Service-Affecting Mutations (4)
+    # Tier 2 — Service-Affecting Mutations (3)
     "snmp_migrate_radio_frequency": 2,
     "save_intervention_record": 2,
     # WU-C (feat/multi-community-band-reboot) — reboot is
     # independently disruptive so it carries its own HITL gate.
     # Same tier as the migration tool because the wire-level
     # impact is identical: the radio drops all subscribers during
-    # the reboot cycle. Two HITL tokens in the band-crossing flow.
+    # the reboot cycle. Two approvals in the band-crossing flow.
     "snmp_reboot_radio": 2,
-    # Issues the tokens that authorise the mutations above.
-    "hitl_mint_token": 2,
     # `register_device` (issue #42) is intentionally NOT in this table
     # for now — its dedicated `docs/tool_specs/register_device.md` lands
     # in a follow-up change. The guard's "expected_tier is None" branch
@@ -1650,10 +1540,6 @@ __all__ = [
     "correlate_sector_interference",
     "save_intervention_record",
     "register_device",
-    # WU-4 / PR #44 follow-up plan: HITL admin token issuance over MCP.
-    # Tier classification deferred — see the NOTE above
-    # `_EXPECTED_TOOL_TIERS` for the follow-up contract.
-    "hitl_mint_token",
     # Issue #61 / PR1 WU-1.5: ICMP sector stability probe tools.
     # Tier 0 — see `_EXPECTED_TOOL_TIERS` and `_ALLOWED_UNCATALOGUED_TOOLS`.
     "icmp_run_sector_stability_probe",

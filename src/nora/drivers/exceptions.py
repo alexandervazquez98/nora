@@ -127,16 +127,9 @@ class PromptNotFoundError(DriverError):
 
 
 class AutonomousMutationRejected(DriverError):
-    """Raised when code attempts to mutate a device without an HITL token.
+    """Raised when nobody approved a change to a device.
 
-    Slice 4 / PR 4 — the migration tool (`snmp_migrate_radio_frequency`)
-    calls `hitl.tokens.verify_approval_token(...)` first; missing or
-    invalid tokens raise this exception. The literal wording
-    ``"autonomous device mutation rejected: HITL approval token
-    required"`` is asserted in
-    `tests/test_hitl_tokens.py::migrate_autonomous_call_raises_autonomous_mutation_rejected`
-    (slice 4); pinning it here as the canonical exception keeps the
-    contract auditable before slice 4 lands.
+    Raised before any SNMP SET frame. The message says why.
 
     Slice-1 invariant: the class MUST inherit from `DriverError` so a
     caller writing `except DriverError` catches it without special-case

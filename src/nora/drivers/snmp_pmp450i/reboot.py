@@ -4,11 +4,9 @@ The slice-4 reboot tool (``snmp_reboot_radio``) delegates the wire
 path through :func:`fetch_reboot`. The helper implements the
 WU-C contract per `odd/tasks/multi-community-migration-and-band-reboot.md`:
 
-1. :func:`nora.hitl.tokens.verify_approval_token` runs FIRST. Any
-   missing or invalid token raises
-   :class:`AutonomousMutationRejected` with the **literal** message
-   ``"autonomous device mutation rejected: HITL approval token
-   required"`` BEFORE any wire frame is emitted.
+1. A person must approve the reboot (:mod:`nora.hitl.gate`), or
+   :class:`AutonomousMutationRejected` is raised BEFORE any SET frame
+   is emitted. Nobody is asked when the firmware needs no reboot.
 2. The reboot reads the radio's :class:`rebootIfRequired` OID
    (catalog v2 — see commit ``f85f2ae``). When the radio returns
    ``rebootNotRequired(0)`` the tool short-circuits with
@@ -62,7 +60,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from nora.hitl.chat_approval import ApprovalRequest
 from nora.hitl.gate import Approval, approval_note, spend_approval
-from nora.hitl.tokens import verify_approval_token
 from nora.intervention_writer.writer import save_intervention_record
 
 if TYPE_CHECKING:
@@ -198,10 +195,9 @@ def fetch_reboot(
     *,
     driver: Any,
     device_id: str,
-    approval_token: str | None,
+    request_approval: "Callable[[ApprovalRequest], Approval]",
     settings: "Settings | None" = None,
     force: bool = False,
-    request_approval: "Callable[[ApprovalRequest], Approval] | None" = None,
 ) -> dict[str, Any]:
     """Run the HITL-gated reboot for ``device_id``.
 
@@ -209,16 +205,13 @@ def fetch_reboot(
         driver: ``Pmp450iSnmpDriver`` instance (carries inventory +
             catalog + client factory).
         device_id: Inventory device id.
-        approval_token: Operator-issued HITL token. The literal
-            :class:`AutonomousMutationRejected` fires on missing /
-            invalid tokens BEFORE any wire frame.
-        settings: Optional :class:`Settings` instance (carries
-            ``nora_hitl_signing_key``).
+        settings: Optional :class:`Settings` instance.
         force: When ``True``, skip the ``rebootIfRequired`` vote
             and emit the SET unconditionally. Default ``False`` —
             the firmware's vote is the authoritative signal.
-        request_approval: Asks a person to approve. Used only when
-            ``approval_token`` is empty.
+        request_approval: Gets a person's approval, or raises
+            :class:`AutonomousMutationRejected`. Called BEFORE any SET,
+            and only if the radio needs the reboot.
 
     Returns:
         A dict matching the :class:`RebootResult` schema. On a
@@ -227,24 +220,16 @@ def fetch_reboot(
         without emitting any SET frame.
 
     Raises:
-        AutonomousMutationRejected: missing or invalid approval
-            token. The literal message is the contract seam.
+        AutonomousMutationRejected: nobody approved the reboot.
         DeviceNotFoundError: unknown ``device_id``.
         CatalogNotFoundError: no catalog for the device's
             ``(vendor, model, firmware)`` triple.
         LookupError: the catalog entry does not carry the
             ``reboot`` or ``rebootIfRequired`` OID names.
     """
-    # 1. HITL gate — a token is checked FIRST. The signing key is sourced
-    # from `Settings.nora_hitl_signing_key`; lazy fail-closed if empty.
-    # Without a token the person is asked later, and only if the firmware
-    # needs the reboot.
-    signing_key = getattr(settings, "nora_hitl_signing_key", None) if settings is not None else None
     approval: Approval | None = None
-    if approval_token or request_approval is None:
-        approval = verify_approval_token(approval_token, signing_key=signing_key)
 
-    # 2. Resolve device + catalog.
+    # 1. Resolve device + catalog.
     device = driver._inventory.get(device_id)  # noqa: SLF001 — internal API
     device_id = device.device_id  # the caller may have passed the host
     catalog = driver._catalog_registry.resolve(  # noqa: SLF001 — internal API
@@ -267,7 +252,7 @@ def fetch_reboot(
             f"firmware={catalog.firmware})"
         )
 
-    # 3. Read the firmware's reboot vote. Default fire on read
+    # 2. Read the firmware's reboot vote. Default fire on read
     # failure (fail-closed) — the operator can re-invoke with
     # ``force=True`` if the read is unreliable.
     # Issue #80: open the client via ``_writable_client_factory``
@@ -279,11 +264,10 @@ def fetch_reboot(
     client = driver._writable_client_factory(device)  # noqa: SLF001 — internal API
     firmware_vote, vote_unreadable = _read_reboot_vote(client, reboot_if_required_dotted)
 
-    # 4. Decide whether to emit the SET.
+    # 3. Decide whether a reboot is needed; only then ask for approval.
     should_reboot = bool(force) or vote_unreadable or firmware_vote == _REBOOT_REQUIRED
     needs_no_reboot = not should_reboot and firmware_vote == _REBOOT_NOT_REQUIRED
-    if approval is None and not needs_no_reboot:
-        assert request_approval is not None  # no token: checked in step 1
+    if not needs_no_reboot:
         approval = request_approval(
             ApprovalRequest(
                 action="Reboot radio",
@@ -311,7 +295,7 @@ def fetch_reboot(
             set_calls=[],
         )
     else:
-        # 5. Decide between real-SET and dry-run based on the
+        # 4. Decide between real-SET and dry-run based on the
         # client's capabilities. Issue #80: the gate now checks
         # for the ``set`` verb (the ``WritableSnmpClient`` Protocol
         # contract) instead of the non-existent ``apply_oid``. The
@@ -320,7 +304,7 @@ def fetch_reboot(
         # ``_writable_client_factory`` above.
         has_set = hasattr(client, "set")
         if has_set:
-            assert approval is not None  # step 1 or step 4 got it
+            assert approval is not None  # step 3 got it
             spend_approval(approval)
             set_calls: list[str] = []
             try:

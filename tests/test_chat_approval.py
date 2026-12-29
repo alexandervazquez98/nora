@@ -32,14 +32,13 @@ from nora.drivers.snmp_pmp450i import Pmp450iSnmpDriver
 from nora.drivers.snmp_pmp450i import migrate as migrate_mod
 from nora.drivers.snmp_pmp450i import reboot as reboot_mod
 from nora.hitl import chat_approval
-from nora.hitl.tokens import mint_token
 
 SECRET = "synthetic-identity-secret-0123456789abcdef"
 KEY = SecretStr("synthetic-hitl-key")
 REBOOT_OID = "1.3.6.1.4.1.161.19.3.3.3.2.0"
 VOTE_OID = "1.3.6.1.4.1.161.19.3.3.3.4.0"
 CARRIER_OID = "1.3.6.1.4.1.161.19.3.1.10.1.1.1.1"
-REJECTED = "autonomous device mutation rejected: HITL approval token required"
+REJECTED = "autonomous device mutation rejected: operator approval required"
 
 
 class _Radio:
@@ -372,22 +371,23 @@ def test_kill_switch_also_stops_the_dialog(
     assert person.messages == [] and env.radio.sets == []
 
 
-def test_a_valid_token_still_works_without_a_dialog(env: SimpleNamespace) -> None:
-    token = mint_token("alice", signing_key=KEY).model_dump_json()
+def test_a_lifetime_of_zero_in_the_settings_stops_the_dialog(env: SimpleNamespace) -> None:
+    """A ``.env`` file reaches the settings but not the process environment."""
+    env.settings.nora_hitl_token_ttl_seconds = 0
     person = _Person("Approve")
 
-    result = _call("snmp_reboot_radio", person, approval_token=token)
+    with pytest.raises(ToolError, match="turned off"):
+        _call("snmp_reboot_radio", person)
 
-    assert result["rebooted"] is True and person.messages == []
-    assert "approved_by='alice'" in env.records[0]["findings_and_dictamen"]
-    assert "approval_method=token" in env.records[0]["findings_and_dictamen"]
+    assert person.messages == [] and env.radio.sets == []
 
 
-def test_a_bad_token_is_rejected_without_asking(env: SimpleNamespace) -> None:
+@pytest.mark.parametrize("tool", ["snmp_reboot_radio", "snmp_migrate_radio_frequency"])
+def test_the_old_token_is_not_accepted(env: SimpleNamespace, tool: str) -> None:
     person = _Person("Approve")
 
-    with pytest.raises(ToolError, match=REJECTED):
-        _call("snmp_reboot_radio", person, approval_token="invented")
+    with pytest.raises(ToolError, match="approval_token"):
+        _call(tool, person, approval_token="{}", target_frequency_mhz=5745.0)
 
     assert person.messages == [] and env.radio.sets == []
 

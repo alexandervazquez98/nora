@@ -4,8 +4,6 @@ Per `openspec/changes/2026-09-15-3tier-tool-governance/specs/nora-mcp-server/spe
 R-NEW-7: `nora` argv-dispatches on `argv[1]`.
 
 * `nora mcp`              → existing ``cli.main()`` boot (FastMCP server).
-* `nora hitl mint …`      → operator-facing CLI handler that emits a
-                            signed ``HitlApprovalToken`` JSON payload on stdout.
 * `nora hitl approve …`   → a person reviews and approves one stored change.
 * `nora prompt sync …`    → issue #45 WU-3 — pushes versioned system prompts
                             to the operator's Open WebUI instance via the
@@ -50,7 +48,7 @@ def _build_dispatch_parser() -> argparse.ArgumentParser:
         description=(
             "NORA — Network Operations & Remediation Assistant. "
             "Use `nora mcp` to boot the FastMCP server, "
-            "`nora hitl mint ...` to mint a HITL approval token, "
+            "`nora hitl approve ...` to approve a proposed change, "
             "or `nora prompt sync ...` to push versioned system prompts "
             "to an Open WebUI instance."
         ),
@@ -64,31 +62,12 @@ def _build_dispatch_parser() -> argparse.ArgumentParser:
         help="Boot the NORA FastMCP server (default transport: stdio).",
     )
 
-    # `nora hitl mint` — operator-facing token mint.
+    # `nora hitl approve` — a person approves one stored change.
     hitl_parser = subparsers.add_parser(
         "hitl",
-        help="HITL approval-token operations.",
+        help="Approval of device changes.",
     )
     hitl_subparsers = hitl_parser.add_subparsers(dest="hitl_command", metavar="HITL_COMMAND")
-    mint_parser = hitl_subparsers.add_parser(
-        "mint",
-        help="Mint a signed HITL approval token.",
-    )
-    mint_parser.add_argument(
-        "--operator-id",
-        required=True,
-        help="Operator id bound to the token (required).",
-    )
-    mint_parser.add_argument(
-        "--ttl-seconds",
-        type=int,
-        default=None,
-        help=(
-            "Token time-to-live in seconds (default: "
-            "Settings.nora_hitl_token_ttl_seconds, typically 900)."
-        ),
-    )
-
     approve_parser = hitl_subparsers.add_parser(
         "approve",
         help="Review and approve one change that NORA proposed.",
@@ -152,47 +131,6 @@ def _build_dispatch_parser() -> argparse.ArgumentParser:
     )
 
     return parser
-
-
-def _dispatch_hitl_mint(args: argparse.Namespace) -> int:
-    """Handle `nora hitl mint` — emit a signed JSON token on stdout.
-
-    Returns the exit code (0 success, non-zero on missing/invalid
-    signing key). argparse validates the required flags before this
-    runs, so the only failure modes are runtime (signing key empty).
-    """
-    # Imported lazily so the dispatcher's import cost is paid only when
-    # `nora hitl mint` is invoked.
-    from nora.config import Settings
-    from nora.hitl.tokens import AutonomousMutationRejected, mint_token
-
-    settings = Settings()
-    signing_key = settings.nora_hitl_signing_key
-    if signing_key is None:
-        sys.stderr.write(
-            "nora: NORA_HITL_SIGNING_KEY is empty; cannot mint signed tokens. "
-            "Set the env var to a non-empty value and re-run.\n"
-        )
-        return 2
-
-    ttl_seconds = args.ttl_seconds
-    if ttl_seconds is None:
-        ttl_seconds = settings.nora_hitl_token_ttl_seconds
-
-    try:
-        token = mint_token(
-            args.operator_id,
-            ttl_seconds=ttl_seconds,
-            signing_key=signing_key,
-        )
-    except AutonomousMutationRejected as exc:
-        sys.stderr.write(f"nora: {exc}\n")
-        return 2
-
-    payload = token.model_dump(mode="json")
-    sys.stdout.write(json.dumps(payload) + "\n")
-    sys.stdout.flush()
-    return 0
 
 
 def _dispatch_hitl_approve(args: argparse.Namespace) -> int:
@@ -343,15 +281,13 @@ def main(argv: list[str] | None = None) -> int:
         cli_main()
         return 0
 
-    # `nora hitl [mint]` → operator-facing mint.
+    # `nora hitl approve` → a person approves one stored change.
     if args.subcommand == "hitl":
-        if args.hitl_command == "approve":
-            return _dispatch_hitl_approve(args)
-        if args.hitl_command != "mint":
+        if args.hitl_command != "approve":
             # `nora hitl` with no sub-command — print hitl help.
-            sys.stderr.write("nora hitl: missing sub-command (expected `approve` or `mint`)\n")
+            sys.stderr.write("nora hitl: missing sub-command (expected `approve`)\n")
             sys.exit(2)
-        return _dispatch_hitl_mint(args)
+        return _dispatch_hitl_approve(args)
 
     # `nora prompt [sync]` → issue #45 WU-3 Open WebUI sync.
     if args.subcommand == "prompt":
