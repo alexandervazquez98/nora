@@ -83,9 +83,9 @@ _SERVER_INSTRUCTIONS = (
     "outages. The `save_intervention_record` tool writes one record under the "
     "configured interventions directory (atomic `tmp + fsync + os.replace`; "
     "sanitised on disk; no HITL gate — record-keeping blast-radius is recoverable "
-    "by deleting the file). `snmp_migrate_radio_frequency` and `snmp_reboot_radio` "
-    "change the radio only after a person approves; NORA asks for that approval "
-    "itself, and you cannot give it. Adhere strictly to Zero-Leakage: never echo "
+    "by deleting the file). `snmp_migrate_radio_frequency`, `snmp_reboot_radio` "
+    "and `snmp_run_spectrum_analysis` run only after a person approves; NORA asks "
+    "for that approval itself, and you cannot give it. Adhere strictly to Zero-Leakage: never echo "
     "raw credentials, private IPs, or MAC addresses."
 )
 
@@ -323,10 +323,15 @@ def snmp_get_sm_detailed_diagnostics(device_id: str, luid: str) -> dict[str, Any
 @mcp.tool
 def snmp_run_spectrum_analysis(
     device_id: str,
-    operator_confirmed: bool = False,
     sweep_duration_seconds: int | None = None,
+    approval_reference: str | None = None,
 ) -> dict[str, Any]:
     """Run the real Cambium spectrum sweep against the named PMP 450i device.
+
+    Leave ``approval_reference`` out: NORA then asks the signed-in person
+    in a dialog that shows the radio and the sweep. If it cannot ask, the
+    error gives a reference. Pass it as ``approval_reference`` once the
+    operator says they approved it.
 
     Issue #70 / WU-2: after the sweep completes with
     ``final_status == 4`` (``idleCompleteSpectrumAnalysis``), the
@@ -371,18 +376,15 @@ def snmp_run_spectrum_analysis(
     ``ranked_clean_frequencies`` + ``noise_floor_dbm`` stay empty.
 
     Gates (preserve existing behaviour):
-      * Tier-1 ``operator_confirmed`` gate FIRST (per issue #43 ADDED
-        requirement "Tier-1 Operator Clearance Gate"). The default is
-        ``False`` (fail-closed); the server-side gate raises
-        :class:`Tier1ClearanceRequired` BEFORE any wire frame when
-        ``operator_confirmed`` is False (or absent). The LLM
-        orchestrator MUST request operator clearance before invoking.
-      * Maintenance window check SECOND (per
+      * Maintenance window check FIRST (per
         `pmp450i-radio-tools/spec.md` sub-cluster 3 requirement
         "snmp_run_spectrum_analysis — Ranked Clean Frequencies +
         Maintenance Window"). Outside the configured window the
         helper raises :class:`MaintenanceWindowViolation` and emits
         zero wire frames.
+      * A person's approval LAST. Without it
+        :class:`AutonomousMutationRejected` says why, and no wire frame
+        is sent.
 
     ``sweep_duration_seconds`` (1..600; optional): when supplied,
     overrides ``Settings.nora_spectrum_sweep_duration_seconds`` (the
@@ -397,6 +399,7 @@ def snmp_run_spectrum_analysis(
     partial sweep.
     """
     from nora.drivers.snmp_pmp450i.spectrum import fetch_spectrum
+    from nora.hitl.gate import request_approval
 
     driver = get_driver()
     settings = get_runtime_state()
@@ -404,7 +407,7 @@ def snmp_run_spectrum_analysis(
         driver=driver,
         device_id=device_id,
         settings=settings,
-        operator_confirmed=operator_confirmed,
+        request_approval=lambda request: request_approval(request, settings, approval_reference),
         sweep_duration_seconds=sweep_duration_seconds,
     )
     return result.model_dump(mode="json")

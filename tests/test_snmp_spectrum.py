@@ -6,7 +6,7 @@ These tests pin the public contract for the WU-3 rewrite of the
 * Real Cambium WHISP-BOX-MIBV2-MIB sweep protocol: SET duration
   (``.220.0``) → SET 8 (arm, ``.221.0``) → SET 1 (start, ``.221.0``)
   → GET-poll ``.221.0`` until idle=0 OR timeout elapses.
-* Tier-1 ``operator_confirmed`` gate FIRST (preserved from slice 4).
+* A person must approve the sweep.
 * Maintenance-window guard SECOND (preserved from slice 4).
 * ``SpectrumSweepTimeout`` typed exception on poll timeout (no silent
   partial sweep — the legacy slice-4 ``SpectrumAnalysis`` swallowed
@@ -45,6 +45,7 @@ from nora.drivers.exceptions import (
 )
 from nora.drivers.inventory import Inventory
 from nora.drivers.oid_catalog import OidCatalog, OidCatalogRegistry
+from tests.approvals import approve, refuse
 
 # ---------------------------------------------------------------------------
 # Helpers — hermetic inventory + catalog + fake writable client.
@@ -381,7 +382,7 @@ def test_spectrum_happy_path_runs_set_then_poll_returns_completed(
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         # PR #66 review follow-up #3: the sweep-duration-scaled guard
         # `elapsed >= sweep_duration_seconds` needs `sweep_duration_seconds`
         # to be small in tests so the helper reaches acceptance within a
@@ -464,7 +465,7 @@ def test_spectrum_timeout_raises_spectrum_sweep_timeout(tmp_path: Path) -> None:
             driver=driver,
             device_id="ap-7400-01",
             settings=settings,
-            operator_confirmed=True,
+            request_approval=approve,
             # PR #66 review follow-up #3: pass an explicit short sweep
             # duration so the test stays independent of the
             # `nora_spectrum_sweep_duration_seconds` Settings default
@@ -489,78 +490,38 @@ def test_spectrum_timeout_raises_spectrum_sweep_timeout(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Named test #3 — Tier-1 operator_confirmed gate fires BEFORE any wire frame
+# Named test #3 — nobody approved: no wire frame
 # ---------------------------------------------------------------------------
 
 
-def test_spectrum_operator_confirmed_false_raises_before_any_set(
-    tmp_path: Path,
-) -> None:
-    """``operator_confirmed=False`` raises BEFORE any SET/GET.
-
-    Per issue #43 ADDED requirement "Tier-1 Operator Clearance Gate":
-    the gate fires BEFORE the maintenance-window check AND BEFORE
-    any wire frame. The fake records no calls when the gate refuses.
-    """
-    from nora.drivers.exceptions import Tier1ClearanceRequired
+def test_spectrum_requires_an_approval(tmp_path: Path) -> None:
+    """Without a person's approval no SET or GET frame is emitted."""
+    from nora.drivers.exceptions import AutonomousMutationRejected
     from nora.drivers.snmp_pmp450i.spectrum import fetch_spectrum
 
-    inv = _build_inventory(tmp_path)
-    registry = _build_catalog(firmware="15.2.1", include_spectrum_oids=True)
     fake = _FakeWritableSnmpClient(get_responses=[0])
-    driver = _build_driver(inventory=inv, registry=registry, fake_client=fake)
-    settings = _settings_no_window()
+    driver = _build_driver(
+        inventory=_build_inventory(tmp_path),
+        registry=_build_catalog(firmware="15.2.1", include_spectrum_oids=True),
+        fake_client=fake,
+    )
 
-    with pytest.raises(Tier1ClearanceRequired):
+    with pytest.raises(AutonomousMutationRejected, match="not approved"):
         fetch_spectrum(
             driver=driver,
             device_id="ap-7400-01",
-            settings=settings,
-            operator_confirmed=False,
-        )
-
-    # Zero SETs, zero GETs, zero close() — the gate fires FIRST.
-    assert fake.set_calls == [], (
-        f"spectrum MUST NOT emit SET frames when operator_confirmed=False; got {fake.set_calls!r}"
-    )
-    assert fake.get_calls == [], (
-        f"spectrum MUST NOT emit GET frames when operator_confirmed=False; got {fake.get_calls!r}"
-    )
-
-
-def test_spectrum_operator_confirmed_absent_defaults_false_and_raises(
-    tmp_path: Path,
-) -> None:
-    """Absent ``operator_confirmed`` kwarg → default False → raises."""
-    from nora.drivers.exceptions import Tier1ClearanceRequired
-    from nora.drivers.snmp_pmp450i.spectrum import fetch_spectrum
-
-    inv = _build_inventory(tmp_path)
-    registry = _build_catalog(firmware="15.2.1", include_spectrum_oids=True)
-    fake = _FakeWritableSnmpClient(get_responses=[0])
-    driver = _build_driver(inventory=inv, registry=registry, fake_client=fake)
-    settings = _settings_no_window()
-
-    with pytest.raises(Tier1ClearanceRequired):
-        fetch_spectrum(
-            driver=driver,
-            device_id="ap-7400-01",
-            settings=settings,
+            settings=_settings_no_window(),
+            request_approval=refuse,
         )
 
     assert fake.set_calls == []
     assert fake.get_calls == []
 
 
-def test_spectrum_operator_confirmed_true_outside_window_still_refuses(
+def test_spectrum_approved_outside_window_still_refuses(
     tmp_path: Path,
 ) -> None:
-    """``operator_confirmed=True`` OUTSIDE the window still refuses.
-
-    Tier-1 invariant: a confirmed clearance does NOT bypass the
-    maintenance-window check. The gate passes, the
-    ``MaintenanceWindowViolation`` fires next.
-    """
+    """An approval does NOT bypass the maintenance-window check."""
     from nora.drivers.exceptions import MaintenanceWindowViolation
     from nora.drivers.snmp_pmp450i.spectrum import fetch_spectrum
 
@@ -581,7 +542,7 @@ def test_spectrum_operator_confirmed_true_outside_window_still_refuses(
             driver=driver,
             device_id="ap-7400-01",
             settings=settings_past_window,
-            operator_confirmed=True,
+            request_approval=approve,
         )
 
     # Window check fires BEFORE the catalog resolution / SET frames.
@@ -617,7 +578,7 @@ def test_spectrum_respects_maintenance_window(tmp_path: Path) -> None:
             driver=driver,
             device_id="ap-7400-01",
             settings=settings_past_window,
-            operator_confirmed=True,
+            request_approval=approve,
         )
 
     # Zero wire frames emitted.
@@ -656,7 +617,7 @@ def test_spectrum_catalog_missing_action_oid_raises_lookup_error(tmp_path: Path)
             driver=driver,
             device_id="ap-7400-01",
             settings=settings,
-            operator_confirmed=True,
+            request_approval=approve,
         )
     assert "spectrumScanAction" in str(exc_info.value)
 
@@ -712,7 +673,7 @@ def test_spectrum_sweep_duration_seconds_override_is_honored(tmp_path: Path) -> 
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         sweep_duration_seconds=2,
     )
 
@@ -758,7 +719,7 @@ def test_spectrum_client_closed_on_maintenance_window_violation(
             driver=driver,
             device_id="ap-7400-01",
             settings=settings_past_window,
-            operator_confirmed=True,
+            request_approval=approve,
         )
 
     # Window check fires before any client opens → factory never runs.
@@ -775,8 +736,7 @@ def test_spectrum_client_closed_on_maintenance_window_violation(
 def test_spectrum_sweep_timeout_inherits_driver_error() -> None:
     """``SpectrumSweepTimeout`` is a ``DriverError`` subclass.
 
-    Mirrors the ``Tier1ClearanceRequired inherits DriverError``
-    contract: a caller writing ``except DriverError`` must catch
+    A caller writing ``except DriverError`` must catch
     ``SpectrumSweepTimeout`` without a special-case import.
     """
     from nora.drivers.exceptions import (
@@ -824,7 +784,7 @@ def test_spectrum_sweep_result_is_frozen_and_serialisable(tmp_path: Path) -> Non
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         # PR #66 review follow-up #3: short sweep duration so the
         # scaled guard activates at t=2s, not t=30s with the new default.
         sweep_duration_seconds=2,
@@ -878,7 +838,7 @@ def test_sweep_completes_with_status_3_idle_no_results(tmp_path: Path) -> None:
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         # PR #66 review follow-up #3: explicit short sweep duration so
         # the guard `elapsed >= sweep_duration_seconds` activates at
         # t=2s (not t=30s with the new default).
@@ -911,7 +871,7 @@ def test_sweep_completes_with_status_4_idle_complete(tmp_path: Path) -> None:
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         sweep_duration_seconds=2,
     )
 
@@ -944,7 +904,7 @@ def test_sweep_completes_with_status_0_post_abort(tmp_path: Path) -> None:
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         sweep_duration_seconds=2,
     )
 
@@ -981,7 +941,7 @@ def test_sweep_timeout_when_poll_sees_status_5_in_progress(tmp_path: Path) -> No
             driver=driver,
             device_id="ap-7400-01",
             settings=settings,
-            operator_confirmed=True,
+            request_approval=approve,
         )
 
     assert exc_info.value.last_status == 5
@@ -1021,7 +981,7 @@ def test_sweep_timeout_when_poll_sees_sentinel_minus_1(tmp_path: Path) -> None:
             driver=driver,
             device_id="ap-7400-01",
             settings=settings,
-            operator_confirmed=True,
+            request_approval=approve,
         )
 
     assert exc_info.value.last_status == -1
@@ -1150,7 +1110,7 @@ def test_sweep_does_not_complete_before_hardware_tdd_flush(tmp_path: Path) -> No
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         # PR #66 review follow-up #3: scaled guard `elapsed >= sweep_duration_seconds`.
         # The 1.0s startup floor (removed) would have falsely accepted
         # the pre-state 4 in this scenario; the new guard waits the
@@ -1231,7 +1191,7 @@ def test_sweep_guard_waits_full_sweep_duration_before_completion(tmp_path: Path)
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         sweep_duration_seconds=2,
     )
     elapsed = time.monotonic() - start
@@ -1298,7 +1258,7 @@ def test_sweep_guard_scales_with_sweep_duration_seconds(tmp_path: Path) -> None:
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         sweep_duration_seconds=3,
     )
     elapsed = time.monotonic() - start
@@ -1380,7 +1340,7 @@ def test_sweep_driver_error_mid_poll_is_swallowed(tmp_path: Path) -> None:
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         # PR #66 review follow-up #3: scaled guard waits 2.0s before
         # accepting completion (not the 1.0s floor of follow-up #2).
         sweep_duration_seconds=2,
@@ -1455,7 +1415,7 @@ def test_post_sweep_ladder_populates_noise_and_ranking_on_sentinel_4(
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         sweep_duration_seconds=2,
     )
 
@@ -1495,7 +1455,7 @@ def test_post_sweep_ladder_skipped_on_sentinel_3_idle_no_results(
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         sweep_duration_seconds=2,
     )
 
@@ -1525,7 +1485,7 @@ def test_post_sweep_ladder_skipped_on_sentinel_0_defensive_abort(
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         sweep_duration_seconds=2,
     )
 
@@ -1564,7 +1524,7 @@ def test_post_sweep_ladder_http_failure_is_non_fatal(
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         sweep_duration_seconds=2,
     )
 
@@ -1603,7 +1563,7 @@ def test_post_sweep_ladder_xml_parse_failure_is_non_fatal(
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         sweep_duration_seconds=2,
     )
 
@@ -1651,7 +1611,7 @@ def test_post_sweep_ladder_with_sm_hosts_fetches_sequentially(
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         sweep_duration_seconds=2,
         sm_hosts=["192.0.2.21", "192.0.2.22"],
     )
@@ -1689,7 +1649,7 @@ def test_post_sweep_ladder_sm_host_failure_still_uses_ap_data(
         driver=driver,
         device_id="ap-7400-01",
         settings=settings,
-        operator_confirmed=True,
+        request_approval=approve,
         sweep_duration_seconds=2,
         sm_hosts=["192.0.2.21"],
     )
@@ -1733,9 +1693,7 @@ __all__ = [
     "test_spectrum_happy_path_runs_set_then_poll_returns_completed",
     "test_spectrum_timeout_raises_spectrum_sweep_timeout",
     # Tier-1 gate
-    "test_spectrum_operator_confirmed_false_raises_before_any_set",
-    "test_spectrum_operator_confirmed_absent_defaults_false_and_raises",
-    "test_spectrum_operator_confirmed_true_outside_window_still_refuses",
+    "test_spectrum_approved_outside_window_still_refuses",
     # Maintenance window
     "test_spectrum_respects_maintenance_window",
     # Catalog miss

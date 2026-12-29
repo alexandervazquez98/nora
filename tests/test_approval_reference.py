@@ -114,6 +114,27 @@ def test_a_reference_covers_only_what_was_approved(
     assert env.radio.sets == [(CARRIER_OID, 5_745_000)]
 
 
+def test_a_sweep_approved_in_the_terminal_runs_once(env: SimpleNamespace) -> None:
+    reference = _propose("snmp_run_spectrum_analysis", sweep_duration_seconds=20)
+    _store(env).approve(reference, "alice")
+
+    with pytest.raises(ToolError, match="different change"):
+        _call(
+            "snmp_run_spectrum_analysis",
+            None,
+            sweep_duration_seconds=600,
+            approval_reference=reference,
+        )
+    args = {"sweep_duration_seconds": 20, "approval_reference": reference}
+    result = _call("snmp_run_spectrum_analysis", None, **args)
+    assert result["approved_by"] == "alice" and result["approval_method"] == "terminal"
+    sent = len(env.radio.sets)
+    with pytest.raises(ToolError, match="already used"):
+        _call("snmp_run_spectrum_analysis", None, **args)
+
+    assert len(env.radio.sets) == sent
+
+
 def test_a_reference_is_never_needed_when_the_dialog_works(env: SimpleNamespace) -> None:
     _call("snmp_reboot_radio", _Person("Approve"))
 
