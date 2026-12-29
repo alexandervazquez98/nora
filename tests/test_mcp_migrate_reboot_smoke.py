@@ -292,7 +292,8 @@ def test_mcp_reboot_radio_surfaces_tool_error(
     )
 
     text = _assert_tool_error_envelope(response, request_id=11)
-    assert "192.0.2.1" in text
+    # DeviceNotFoundError carries only the id. An argument error would add more.
+    assert text == "Error calling tool 'snmp_reboot_radio': 192.0.2.1"
 
 
 def test_mcp_dryrun_section_documented_in_operations() -> None:
