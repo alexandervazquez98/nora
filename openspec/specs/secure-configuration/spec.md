@@ -146,11 +146,10 @@ needed no secret.)
 #### Scenario: Tier-0 / Tier-1 tools do not require the HITL signing key
 
 - GIVEN `Settings.nora_hitl_signing_key` is empty
-- WHEN a Tier-0 tool (`snmp_get_ap_summary(...)`) or a Tier-1 tool
-  (`snmp_run_spectrum_analysis(...)` with `operator_confirmed=True`)
-  is invoked
+- WHEN a Tier-0 tool (`snmp_get_ap_summary(...)`) is invoked, or a
+  Tier-1 tool that a person approves in a dialog
 - THEN no signing-key error is raised AND the tool proceeds (the key
-  is required only for Tier-2 tools)
+  is required only for approval references)
 
 ### Requirement: `nora_tool_specs_dir` Setting
 

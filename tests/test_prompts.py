@@ -1139,25 +1139,13 @@ def test_orchestrator_prompt_body_names_all_three_tiers() -> None:
 
 
 def test_orchestrator_prompt_body_names_clearance_and_hitl_protocols() -> None:
-    """The orchestrator body names `operator_confirmed=True` AND `nora hitl approve`.
-
-    Per `prompt-registry` R8 scenario "orchestrator body names the
-    clearance and HITL protocols". Tier-1 protocol precedes Tier-2.
-    """
+    """The prompt describes the approval by a person, and no way to skip it."""
     package_dir = Path(__file__).resolve().parent.parent / "src" / "nora" / "prompts"
     text = (package_dir / "netops_orchestrator.md").read_text()
 
-    assert "operator_confirmed=True" in text
-    assert "hitl mint" not in text and "approval_token" not in text
     assert "nora hitl approve" in text
-
-    # Ordering: Tier-1 protocol before Tier-2 protocol.
-    idx_t1 = text.find("operator_confirmed=True")
-    idx_t2 = text.find("nora hitl approve")
-    assert 0 <= idx_t1 < idx_t2, (
-        f"Tier-1 protocol (operator_confirmed=True) MUST precede Tier-2 protocol "
-        f"(nora hitl approve) in the orchestrator body; got t1={idx_t1}, t2={idx_t2}"
-    )
+    for retired in ("operator_confirmed=", "hitl mint", "hitl_mint_token", "approval_token"):
+        assert retired not in text
 
 
 def test_every_tool_spec_declares_tier() -> None:

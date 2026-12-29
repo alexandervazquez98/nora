@@ -18,8 +18,8 @@ Delivery: `ask-on-risk`, one PR per task. Tests: `.venv/bin/python -m pytest -q 
 - [x] T1 (S1, S2): dialog for migration and reboot. Inline. `01c6581`, `01df8df`, PR #136.
 - [x] T2a (S4, S5): stored change proposals and `nora hitl approve <reference>`. Inline. Branch `feat/approval-reference`, on top of T1. Reviewed. PR #137.
 - [ ] T2b (S3): removal of tokens and `hitl_mint_token`, with the prompt lines that named them (0.3.9). Inline. Branch `feat/remove-approval-tokens`, on top of T2a. `1e49b8d`, `6f8aad4`, `0832afb`. Reviewed. Pending the Gemma simulation and the PR.
-- [ ] T3 (S6): spectrum sweep. Inline.
-- [ ] T4 (S7): prompt and simulation. Inline.
+- [x] T3 (S6): spectrum sweep. Inline. Branch `feat/spectrum-approval`, on top of T2b. Pending the native review and the PR.
+- [ ] T4 (S7): simulate prompt 0.3.9, which already covers T2b and T3, with Gemma. Needs the user: remote machine.
 
 ## Log
 

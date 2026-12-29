@@ -1,6 +1,6 @@
 ---
 name: snmp_run_spectrum_analysis
-description: Run a Cambium PMP 450i spectrum sweep (real SET/GET-poll protocol) followed by a post-sweep HTTP fetch of `SpectrumAnalysis.xml` for ranked clean frequencies + noise-floor map. Tier-1 server-side gate requires operator_confirmed=True BEFORE any wire frame.
+description: Run a Cambium PMP 450i spectrum sweep (real SET/GET-poll protocol) followed by a post-sweep HTTP fetch of `SpectrumAnalysis.xml` for ranked clean frequencies + noise-floor map. Tier-1 server-side gate requires a person's approval, in a dialog or in the terminal, BEFORE any wire frame.
 tier: 1
 requires_operator_confirmed: true
 ---
@@ -9,7 +9,7 @@ requires_operator_confirmed: true
 
 ## Tier
 
-**Tier 1** — Potentially Disruptive / Active Telemetry. The sweep emits active RF probing — on the real radio this drops sector transmission and disassociates subscriber modules. The server-side gate refuses any call that arrives without `operator_confirmed=True` (the default, including the absent-parameter case).
+**Tier 1** — Potentially Disruptive / Active Telemetry. The sweep emits active RF probing — on the real radio this drops sector transmission and disassociates subscriber modules. A person must approve each sweep.
 
 ## Operational impact
 
@@ -18,7 +18,7 @@ Two-phase operation against a Cambium PMP 450i (firmware 25.0.1 / 25.1):
 1. **SNMP sweep (issue #62 / WU-3)** — SET `whispBoxSpectrumScanDuration` (`.220.0`) → SET `whispBoxSpectrumScanAction` (`.221.0`) to `8` (arm) then `1` (start) → GET-poll `.221.0` every `nora_spectrum_sweep_poll_interval_seconds` (default 1.0s) until the radio reports a completion sentinel `{0, 3, 4}` or `nora_spectrum_sweep_timeout_seconds` (default 150s) elapses.
 2. **Post-sweep HTTP ladder (issue #70 / WU-2)** — only on `final_status == 4` (`idleCompleteSpectrumAnalysis`): GET `http://{host}/SpectrumAnalysis.xml` with bounded retry, optionally followed by a per-SM ladder. Failures are non-fatal — captured in `post_sweep_error`.
 
-The Tier-1 gate fires BEFORE the maintenance-window check (highest-priority invariant), so an autonomous call without clearance never produces a wire frame. Operator-observed AP timing: ~95-105s sweep + ~15s SM re-association + ~5-15s per SM HTTP fetch.
+The maintenance window is checked before asking for the approval and again after it. Operator-observed AP timing: ~95-105s sweep + ~15s SM re-association + ~5-15s per SM HTTP fetch.
 
 ## Prerequisites
 
@@ -27,17 +27,22 @@ The Tier-1 gate fires BEFORE the maintenance-window check (highest-priority inva
 - `Settings.nora_maintenance_window_minutes > 0` AND `now` inside the configured window (else the sweep refuses before any wire frame).
 - For `final_status == 4`, the radio's web server must be reachable on plain HTTP port 80 at `/SpectrumAnalysis.xml`. The fetch ladder tolerates ~15s of HTTP silence via bounded retry (`nora_spectrum_http_max_retries=5` × `nora_spectrum_http_retry_delay_seconds=3.0`).
 
-## Operator-clearance gate (ADR-4 cross-validator invariant)
+## Approval
 
-- `operator_confirmed: bool = False` (the default) — the tool raises `Tier1ClearanceRequired` BEFORE any SNMP GET. **Zero wire frames emitted.** The LLM orchestrator MUST request operator clearance before invoking.
-- `operator_confirmed: bool = True` — the existing maintenance-window + sweep + HTTP ladder proceeds. A confirmed clearance does NOT bypass the window check.
+Call the tool without `approval_reference`. NORA asks the signed-in person in a dialog that shows the radio and the duration.
+
+- The answer goes straight to NORA. Never answer for the person or claim they approved.
+- The approval covers this call only. Another sweep asks again.
+- If the error says `not approved`, no sweep ran. Do not retry unless the operator asks for it again.
+- If NORA cannot ask, the error gives a reference such as `K7QF-9M2X`. Show the operator the sweep and the command `nora hitl approve <reference>`, and wait until they say they approved it. Then repeat the same call, with the same parameters, adding `approval_reference`.
+- A reference covers that exact sweep, once. Never invent one.
 
 ## Inputs
 
 | Name | Type | Required | Default | Bounds | Description |
 |------|------|----------|---------|--------|-------------|
 | `device_id` | `string` | yes | — | non-empty | Inventory device id. |
-| `operator_confirmed` | `bool` | no | `False` | — | Operator clearance gate. MUST be `True` for the sweep to proceed. Default `False` is fail-closed. |
+| `approval_reference` | `string \| null` | no | `None` | — | Reference of a sweep the operator approved with `nora hitl approve`. |
 | `sweep_duration_seconds` | `int \| None` | no | `None` (→ Settings default 30) | `[1, 600]` (validator-enforced at boot AND at the Pydantic boundary) | SET value on `.220.0` and the scaled poll-loop guard. AP sweeps take ~95-105s regardless of this parameter; SM sweeps scale linearly. |
 
 ## Outputs
@@ -63,7 +68,9 @@ A `SpectrumSweepResult` model (JSON-serialised via `model_dump(mode="json")`):
     "3650.0": -57.0,
     "3700.0": -70.0
   },
-  "post_sweep_error": ""
+  "post_sweep_error": "",
+  "approved_by": "operator@example.test",
+  "approval_method": "chat_dialog"
 }
 ```
 
@@ -77,6 +84,7 @@ Field semantics:
 - `ranked_clean_frequencies` — `list[float]` of MHz values, ascending by worst-leg `avg_dbm` (most negative = cleanest first), top `nora_spectrum_ranking_top_n` entries. Empty on `final_status in {0, 3}` or when the post-sweep ladder failed.
 - `noise_floor_dbm` — `dict[str, float]` keyed by `"{freq_mhz:.1f}"`, value `float(worst_leg_avg_dbm)`. Empty on `final_status in {0, 3}` or when the post-sweep ladder failed.
 - `post_sweep_error` — empty string on a clean sweep; one-line diagnostic on a sweep that completed with `final_status == 4` but the post-sweep HTTP fetch + XML parse ladder failed non-fatally (network unreachable, XML malformed, or one or more SM hosts failed). The sweep outcome stays `COMPLETED` — only the bin decode could not be performed.
+- `approved_by` / `approval_method` — who approved the sweep, and how (`chat_dialog` or `terminal`).
 
 ## Algorithm: post-sweep HTTP ladder
 
@@ -90,7 +98,7 @@ Runs ONLY when `final_status == 4` (the success sentinel that implies results ar
 
 ## Failure modes
 
-- `Tier1ClearanceRequired` — `operator_confirmed` is `False` (or absent). Zero wire frames.
+- `AutonomousMutationRejected` — the person did not approve, NORA could not ask, or the reference is not valid for this sweep. Zero wire frames.
 - `MaintenanceWindowViolation` — `now` falls outside the configured maintenance window.
 - `DeviceNotFoundError` — unknown `device_id`.
 - `AmbiguousDeviceError` — an IP was given and several devices share it. Ask the operator which `device_id` to use.
@@ -152,4 +160,4 @@ pre-filter.
 - The post-sweep ladder is **sequential** for v1; concurrent SM fan-out is tracked as a follow-up.
 - Zero-Leakage: every host literal in the result is the inventory's IPv4 literal (already TEST-NET-1 / RFC 5737 sanitised at the inventory layer); no new identifiers are embedded by the helper.
 - The driver-layer air-gap permit for `httpx` is scoped to `src/nora/drivers/snmp_pmp450i/spectrum_http.py` ONLY (see `tests/test_driver_airgap.py::_AIRGAP_EXCEPTIONS`); every other driver / prompt module remains HTTP-free.
-- Tier-1 contract: `operator_confirmed` defaults to `False` (fail-closed); the LLM orchestrator MUST request operator clearance before invoking.
+- Tier-1 contract: a person approves each sweep; the caller cannot confirm it.

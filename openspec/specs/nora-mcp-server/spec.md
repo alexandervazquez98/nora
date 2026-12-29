@@ -336,21 +336,17 @@ sub-commands print help to stderr AND exit non-zero. Exit codes:
 - THEN exit code is non-zero AND stderr lists the valid sub-commands
   AND `mcp.run()` is never invoked
 
-### Requirement: R-NEW-8 — Spectrum Tool Wire Shape Gains `operator_confirmed`
+### Requirement: R-NEW-8 — Spectrum Tool Wire Shape
 
-The `snmp_run_spectrum_analysis` `@mcp.tool` registration SHALL
-declare `operator_confirmed: bool = False` in its FastMCP wire
-schema. The runtime gate (raise `Tier1ClearanceRequired` on False) is
-owned by `pmp450i-radio-tools`; this capability owns only the wire-
-shape contract.
+The `snmp_run_spectrum_analysis` registration SHALL declare an optional
+`approval_reference` and SHALL NOT declare `operator_confirmed`. The gate
+is owned by `pmp450i-radio-tools`.
 
-#### Scenario: tools/list declares operator_confirmed
+#### Scenario: tools/list
 
-- GIVEN the server booted via `mcp.run()` over stdio
-- WHEN a client calls `tools/list` and inspects the
-  `snmp_run_spectrum_analysis` entry
-- THEN `inputSchema.properties.operator_confirmed.type == "boolean"`
-  AND the default is `false`
+- WHEN a client calls `tools/list`
+- THEN the tool's `inputSchema` has `approval_reference` AND no
+  `operator_confirmed`
 
 ### Requirement: R-NEW-9 — Boot Wires Multi-Dir Prompt Registry
 
@@ -402,7 +398,7 @@ approach"). A separate `nora-hitl` console script is **rejected**
 
 `tool-service-impact-tiers` (CLI shape driver), `hitl-approval-tokens`
 (`nora hitl approve` contract), `pmp450i-radio-tools`
-(`operator_confirmed` wire field declared here, gate enforced there),
+(sweep wire shape declared here, gate enforced there),
 `prompt-registry` (multi-dir scan wired at boot),
 `secure-configuration` (two new settings read at boot).
 ## Cross-References

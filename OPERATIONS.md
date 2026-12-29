@@ -344,19 +344,17 @@ for the deployment guide.
 | `probes.persist.ok: zero samples after 60s` | `net.ipv4.ping_group_range` does not cover the `nora` gid. Verify with `sysctl -n net.ipv4.ping_group_range` (must print `0 2147483647`) AND that `/etc/sysctl.d/99-nora.conf` is present and readable (`sudo scripts/install.sh` writes both). See INSTALL.md "Persistent sysctl for the ICMP probe". |
 | `icmp_run_sector_stability_probe → samples_count: 0` | Same root cause as above. The daemon loop exits with all samples received=False because the kernel rejected every sendto on the unprivileged ICMP datagram socket. |
 
-## Tier-1 operator-clearance gate (issue #43)
+## Who approves each tool tier
 
-`snmp_run_spectrum_analysis` now requires `operator_confirmed=True` on the
-wire. The default is `False` (fail-closed); the server-side gate raises
-`Tier1ClearanceRequired` BEFORE any SNMP GET is emitted when the flag
-is False or absent. The Tier-1 protocol precedes the maintenance-window
-check (highest-priority invariant) — a confirmed clearance does NOT
-bypass the window check.
+A spectrum sweep, a migration or a reboot runs only after a person
+approves it. The model cannot confirm it: `operator_confirmed` no longer
+exists, and a call that sends it is rejected. The sweep also needs an open
+maintenance window; an approval does not bypass it.
 
 | Tool tier | Wire contract | Failure mode |
 |-----------|---------------|--------------|
 | Tier 0    | No special clearance. Direct execution. | Standard typed errors. |
-| Tier 1    | `operator_confirmed: bool = False` (the default). | `Tier1ClearanceRequired` raised BEFORE any wire frame when False / absent. |
+| Tier 1    | A person approves in a chat dialog or with `nora hitl approve`. | `AutonomousMutationRejected` raised BEFORE any wire frame; the message says why. |
 | Tier 2    | A person approves in a chat dialog or with `nora hitl approve`. | `AutonomousMutationRejected` raised BEFORE any SET frame; the message says why. |
 
 ## Spectrum sweep — post-sweep HTTP fetch ladder (issue #70 / WU-2)
@@ -456,8 +454,8 @@ restart NORA. Devices listed in `data/devices.yaml` are not affected.
 ### Turn off every approval
 
 Set `NORA_HITL_TOKEN_TTL_SECONDS=0` and restart NORA. It then shows no
-dialog, creates no reference and accepts none, so no migration or reboot
-can run.
+dialog, creates no reference and accepts none, so no sweep, migration or
+reboot can run.
 
 ### Approval tokens were removed
 
@@ -471,9 +469,10 @@ change. After upgrading:
 
 ### Approval dialogs in Open WebUI
 
-When a migration or reboot arrives, NORA opens a dialog
-in the chat with the radio and the change. The answer goes straight to
-NORA, and the intervention record names the person who approved.
+When a sweep, migration or reboot arrives, NORA opens a dialog in the
+chat with the radio and the change. The answer goes straight to NORA.
+The intervention record names the person who approved; for a sweep, the
+result and the server log do.
 
 Tested with Open WebUI 0.14.3. To set it up:
 
@@ -545,7 +544,7 @@ tier and the clearance / HITL protocol for each.
 | Tier | Category | Policy | Tools |
 |------|----------|--------|-------|
 | 0 | Passive Telemetry (Read-Only) | Direct execution | 8 tools (AP summary, SM table, radio metrics, frame util, SM diagnostics, intervention history search, device lifecycle, sector correlation) + 4 ICMP stability probe tools (`icmp_run_sector_stability_probe`, `icmp_get_sector_stability_progress`, `icmp_cancel_sector_stability_probe`, `icmp_list_probe_runs`) |
-| 1 | Potentially Disruptive / Active Telemetry | Pause & Clearance Gate (`operator_confirmed=True`) | 1 tool (`snmp_run_spectrum_analysis`) |
+| 1 | Potentially Disruptive / Active Telemetry | Pause & Clearance Gate (a person's approval) | 1 tool (`snmp_run_spectrum_analysis`) |
 | 2 | Service-Affecting Mutations (Write / Config) | Strict HITL Gate (a person's approval + make-before-break) | 3 tools (`snmp_migrate_radio_frequency`, `snmp_reboot_radio`, `save_intervention_record`). Only the migration and the reboot need the approval |
 
 The boot sequence loads both the packaged prompts directory

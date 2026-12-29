@@ -2,19 +2,21 @@
 
 ## Purpose
 
-How a person approves a Tier-2 change to a radio. The name is kept from
+How a person approves a spectrum sweep or a Tier-2 change to a radio. The name is kept from
 the JSON approval tokens that this replaced.
 
 ## Requirements
 
 ### Requirement: Approval Dialog
 
-When `snmp_migrate_radio_frequency` or `snmp_reboot_radio` is called
+When `snmp_migrate_radio_frequency`, `snmp_reboot_radio` or
+`snmp_run_spectrum_analysis` is called
 without `approval_reference`, NORA SHALL ask the signed-in person through an
 MCP elicitation that states the radio and the change. It SHALL ask only
 after verifying the user identity signed by Open WebUI (HS256, issuer
 `open-webui`, unexpired). The approval SHALL be valid for that call only,
-and the intervention record SHALL name who approved.
+and the intervention record, or the result of a sweep, SHALL name who
+approved.
 
 #### Scenario: the person approves
 

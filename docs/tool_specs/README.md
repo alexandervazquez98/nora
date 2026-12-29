@@ -23,10 +23,10 @@ The MCP server enforces a strict contract: every `@mcp.tool` registered in `src/
 
 When adding a new tool, follow these steps in order:
 
-1. **Implement the tool.** Add `@mcp.tool def <tool>(...)` in `src/nora/server.py` with the typed signature, governance gate (`operator_confirmed` / a person's approval where applicable), and Zero-Leakage sanitiser coverage.
+1. **Implement the tool.** Add `@mcp.tool def <tool>(...)` in `src/nora/server.py` with the typed signature, governance gate (a person's approval where applicable), and Zero-Leakage sanitiser coverage.
 2. **Choose the tier.** Read [`openspec/specs/tool-service-impact-tiers/spec.md`](../../openspec/specs/tool-service-impact-tiers/spec.md) and pick the tier that matches the tool's wire-level impact. The three tiers are:
    - **Tier 0** — read-only / passive telemetry; no operator gate.
-   - **Tier 1** — active telemetry or potentially disruptive probe; server-side `operator_confirmed=True` gate.
+   - **Tier 1** — active telemetry or potentially disruptive probe; a person's approval required.
    - **Tier 2** — service-affecting mutation; a person's approval required.
 3. **Author the spec file.** Create `docs/tool_specs/<tool>.md` with the front-matter schema above and a Markdown body that documents:
    - **Tier** — restate the tier and the governance protocol it implies.
@@ -69,7 +69,7 @@ Direct execution; orchestrator may invoke immediately. No operator interaction, 
 
 ### Tier 1 — Potentially Disruptive / Active Telemetry
 
-Pause & Clearance Gate — agent MUST explain necessity and request operator clearance. Server-side gate refuses any call that arrives without `operator_confirmed=True`.
+Pause & Clearance Gate — a person must approve each call, in a dialog or with `nora hitl approve`.
 
 | Tool | Spec |
 |------|------|
